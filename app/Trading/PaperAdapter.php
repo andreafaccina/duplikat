@@ -1,0 +1,83 @@
+<?php
+
+namespace App\Trading;
+
+use App\Models\CopyExecution;
+use App\Models\CopyRule;
+use App\Models\PaperPosition;
+use App\Models\TradeEvent;
+use App\Models\TradingAccount;
+use App\Models\User;
+
+class PaperAdapter implements ExecutionAdapter
+{
+    public function execute(CopyExecution $execution, TradeEvent $event, CopyRule $rule, TradingAccount $follower, User $owner): bool
+    {
+        $positionQuery = PaperPosition::where('copy_rule_id', $rule->id)->where('position_ref', $event->position_ref);
+        if ($event->kind === 'close') {
+            $open = TradeEvent::where('master_account_id', $event->master_account_id)->where('position_ref', $event->position_ref)->where('kind', 'open')->firstOrFail();
+            if (CopyExecution::where('trade_event_id', $open->id)->where('copy_rule_id', $rule->id)->where('status', 'pending')->exists()) {
+                return false;
+            }
+            $position = $positionQuery->where('status', 'open')->first();
+            if (! $position) {
+                return $this->reject($execution, 'no_open_position');
+            }
+            $position->update(['status' => 'closed']);
+            $this->complete($execution, $position->volume_micros);
+
+            return true;
+        }
+        $master = TradingAccount::findOrFail($event->master_account_id);
+        if ($owner->copy_paused) {
+            return $this->reject($execution, 'global_pause');
+        }
+        if (! $rule->enabled) {
+            return $this->reject($execution, 'rule_disabled');
+        }
+        if ($follower->mode !== 'paper' || $master->mode !== 'paper') {
+            return $this->reject($execution, 'live_not_supported');
+        }
+        if ($follower->status !== 'active' || $master->status !== 'active') {
+            return $this->reject($execution, 'account_paused');
+        }
+        if (! in_array($event->symbol, $rule->symbols, true)) {
+            return $this->reject($execution, 'symbol_filtered');
+        }
+        if ($positionQuery->exists()) {
+            return $this->reject($execution, 'position_exists');
+        }
+        // Integer arithmetic only: 1 lot = 1,000,000 micro-lots; ratio in basis points.
+        $volume = intdiv((int) $event->volume_micros * (int) $rule->multiplier_bps, 10000);
+        $volume = intdiv($volume, $follower->lot_step_micros) * $follower->lot_step_micros;
+        if ($volume < $follower->min_lot_micros) {
+            return $this->reject($execution, 'below_minimum_volume');
+        }
+        if ($volume > $follower->max_order_micros) {
+            return $this->reject($execution, 'max_order_exceeded');
+        }
+        $exposure = PaperPosition::where('follower_account_id', $follower->id)->where('status', 'open')->sum('volume_micros');
+        if ($exposure + $volume > $follower->max_exposure_micros) {
+            return $this->reject($execution, 'max_exposure_exceeded');
+        }
+        PaperPosition::create([
+            'user_id' => $owner->id, 'copy_rule_id' => $rule->id, 'follower_account_id' => $follower->id,
+            'position_ref' => $event->position_ref, 'symbol' => $event->symbol, 'side' => $event->side, 'volume_micros' => $volume,
+        ]);
+        $this->complete($execution, $volume);
+
+        return true;
+    }
+
+    private function reject(CopyExecution $execution, string $reason): bool
+    {
+        $execution->update(['status' => 'rejected', 'reason' => $reason, 'processed_at' => now()]);
+
+        return true;
+    }
+
+    private function complete(CopyExecution $execution, int $volume): void
+    {
+        $execution->update(['status' => 'simulated', 'volume_micros' => $volume, 'processed_at' => now()]);
+    }
+}

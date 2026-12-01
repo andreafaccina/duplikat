@@ -1,0 +1,15 @@
+.env*
+!.env.example
+.git
+node_modules
+vendor
+bootstrap/cache/*.php
+storage/logs/*
+storage/framework/sessions/*
+storage/framework/views/*
+storage/framework/cache/data/*
+database/*.sqlite*
+public/hot
+tests
+test-results
+playwright-report

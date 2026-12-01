@@ -1,0 +1,67 @@
+# Duplikat — architettura e decisioni
+
+## Obiettivo e perimetro MVP
+Configurazione SaaS Laravel 13 / PHP 8.4+, Vue 3, Bootstrap 5, MySQL 8.4 LTS / InnoDB in produzione. SQLite per sviluppo e test. Primo incremento eseguibile: autenticazione sessione, isolamento per proprietario, conti paper, regole dirette master → follower, simulazione di aperture e chiusure complete, rischio, registro esecuzioni e sospensione globale. Nessun ordine reale viene inviato. Registrare MT4/MT5/cTrader identifica la piattaforma prevista, non stabilisce una connessione broker.
+
+## Scelta delle tecnologie
+| Componente | Scelta | Motivazione / alternative |
+|---|---|---|
+| Control plane | Laravel 13, PHP 8.4+ | Auth, validazione, transazioni, queue, scheduler; mantenere monolite modulare fino a necessità misurate |
+| UI | Vue 3 + Bootstrap 5 + Vite | Un solo deploy, sessioni same-origin e CSRF; router/stores separati quando cresce |
+| Persistenza | MySQL | InnoDB, ledger transazionale, vincoli univoci, lock per account; denaro/quantità in interi scalati |
+| Queue MVP | Database Laravel | Accodamento nella stessa transazione del ledger; nessun dual-write Redis/DB |
+| Queue crescita | Outbox MySQL → Redis Streams / RabbitMQ | Relay idempotente, retry e DLQ; Kafka soltanto con volumi e retention che lo giustificano |
+| Connettore cTrader | C#/.NET, SDK ufficiale e Protobuf | Connessioni persistenti, OAuth e rate limiter; Python SDK alternativa valida |
+| Connettore MT4 | EA MQL4 + bridge Windows | Stato terminale e WebRequest; API broker/Manager solo con accordo e diritti verificati |
+| Connettore MT5 | EA MQL5 oppure agent Python Windows + terminale | Python non è una API cloud indipendente; isolare processi/terminali e supervisionarli |
+| Altre piattaforme | Adapter per capability | Dichiarare supporto a market/pending, hedging/netting, partial fill e modifica SL/TP |
+
+Node/TypeScript è una valida alternativa per gateway JSON/WebSocket; Go per un router ad alto throughput. Nessuno dei due elimina i vincoli dei terminali MetaTrader. Preferenza C# per cTrader grazie all'SDK ufficiale; nessun microservizio aggiuntivo per la sola configurazione.
+
+## Topologia
+```mermaid
+flowchart LR
+  U[Browser Vue + Bootstrap] --> W[Laravel HTTPS / session + CSRF]
+  W --> DB[(MySQL: account, rules, events, executions)]
+  DB --> Q[Durable database jobs]
+  Q --> E[Copy worker: account locks + risk]
+  E --> P[Paper adapter — implementato]
+  E -. prossimo incremento .-> G[Authenticated trading gateway]
+  G --> C[cTrader .NET / OAuth / Protobuf]
+  G --> M[Isolated Windows agents / MT4 MT5]
+  C --> B[Broker]
+  M --> B
+  G --> R[Reconciliation / execution reports]
+  R --> DB
+```
+
+## Semantica del motore implementato
+Il client invia un event_id UUID, conto master, position_ref, tipo open/close, lato, simbolo e volume in micro-lotti (1 lotto = 1.000.000). UUID e payload devono coincidere in un replay. Snapshot dei follower nella transazione di ingestione; una esecuzione per coppia evento/regola. Inserimento evento, esecuzioni e database job atomico. Worker serializza gli effetti mediante lock del proprietario, ricontrolla stop, regola e stato conto; i job fuori ordine di chiusura ritentano finché l'apertura pendente termina. Il lock del proprietario è semplice e conservativo: evolvere in lock ordinati per follower prima di volumi elevati.
+
+Stati esecuzione: pending → simulated / rejected. Posizioni paper: open → closed. La chiusura usa il mapping posizione master/follower e il volume effettivamente aperto; non ricalcola il rischio di entrata. Replay non riapre una posizione. Regole disabilitate e stop globale bloccano nuove aperture, ma consentono chiusure di posizioni già copiate. Nessun retry di esecuzioni già terminate. I job falliti sono visibili in failed_jobs; monitoraggio operativo e requeue controllata obbligatori.
+
+Sizing MVP: rapporto fisso in basis points, arrotondato verso il basso allo step del follower. Ammessi solo simboli espliciti EURUSD/GBPUSD con medesima specifica paper e conti EUR. Limiti per ordine e esposizione aggregata in micro-lotti. Non è sizing monetario del rischio: non include prezzo, SL, conversione FX, margine, drawdown o slippage. Mapping simboli, contract size, specifiche aggiornate e sizing per rischio richiedono dati broker prima del live.
+
+## Sicurezza e produzione
+Sessioni HttpOnly, SameSite Lax, CSRF, password hash Laravel, throttling login/registrazione/API. Tutte le query applicative sono scoped al proprietario; foreign ID altrui non autorizzano accesso. Nessuna password broker raccolta. Segreti OAuth futuri in secret manager/KMS, mai nel browser o log. Audit di creazione e modifica configurazioni nella stessa transazione. TLS, cookie secure, APP_DEBUG=false, database privato, backup/PITR e ripristino provato. MFA, verifica email, reset password, billing e ruoli multiutente non sono implementati: necessari secondo il piano commerciale prima di un lancio pubblico.
+
+Per il gateway live: mTLS/service identity, token scoped account, replay protection, sequence per conto, inbox/outbox persistente, lease e fencing dei connettori. Dopo timeout broker stato unknown, riconciliare prima di risottomettere; clientOrderId non implica deduplicazione lato broker. Conservare legami ordine/deal/posizione, partial fill e close proporzionali. Separare demo/live, clock sync, freshness quotes/equity, circuit breaker, kill switch operativo e disaster recovery.
+
+## Crescita e capacità
+Milioni di utenti registrati non equivalgono a milioni di conti attivi. Misurare master events/sec × follower medi, connessioni attive e limiti broker. Scale-out web stateless con session/cache condivise, pool connessioni, worker per shard follower e fairness tenant. Keyset pagination, indici tenant/time, partizionamento ledger e archivio storico. Fanout a chunk e outbox al posto della transazione unica per master con molti follower. Read replicas per report, mai per controlli rischio. Multi-region con account assegnato a una sola regione primaria; evitare active-active per l'esecuzione dello stesso conto. SLO da definire dopo load test con distribuzione fanout realistica: nessuna capacità dichiarata senza misure.
+
+## Roadmap live
+1. Validare il MVP paper, test su MySQL, threat model, backup, osservabilità e load test.
+2. cTrader demo end-to-end con OAuth, refresh concorrente protetto, reconnect, heartbeat, rate limit e reconciliation.
+3. MT5 e MT4 su VPS Windows con agent supervisionati, distribuzione firmata e telemetria.
+4. Supporto SL/TP, partial close, netting/hedging, specifiche broker, rischio monetario e test di failure injection.
+5. Revisione dei requisiti contrattuali e normativi applicabili al mercato di lancio con consulenti; non presumere che la sola natura tecnica escluda obblighi.
+
+## Fonti ufficiali verificate il 1 dicembre 2026
+- MySQL InnoDB, lock di riga e transazioni: https://dev.mysql.com/doc/refman/8.4/en/innodb-locking-transaction-model.html
+- Laravel 13 richiede PHP >=8.3: https://laravel.com/framework/docs/13.x/releases
+- cTrader SDK ufficiali C# e Python; limite 50 richieste/s non storiche e 5 storiche per connessione: https://help.ctrader.com/open-api/
+- OAuth cTrader: https://help.ctrader.com/open-api/account-authentication/
+- Heartbeat cTrader almeno ogni 10 secondi: https://help.ctrader.com/open-api/faq/
+- MT5 Python comunica con il terminale: https://www.mql5.com/en/docs/python_metatrader5
+- MT4 WebRequest sincrono, URL da autorizzare nel terminale: https://docs.mql4.com/common/webrequest

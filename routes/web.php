@@ -1,0 +1,35 @@
+<?php
+
+use App\Http\Controllers\AuthController;
+use App\Http\Controllers\CTraderController;
+use App\Http\Controllers\TradingController;
+use Illuminate\Support\Facades\Route;
+
+Route::get('/', function () {
+    return view('app');
+});
+
+// Session authenticated JSON API, deliberately in web middleware for CSRF.
+Route::prefix('api/v1')->group(function () {
+    Route::post('/register', [AuthController::class, 'register'])->middleware('throttle:registration');
+    Route::post('/login', [AuthController::class, 'login'])->middleware('throttle:login');
+    Route::middleware(['auth', 'throttle:trading-api'])->group(function () {
+        Route::get('/ctrader/status', [CTraderController::class, 'status'])->name('ctrader.status');
+        Route::get('/ctrader/connect', [CTraderController::class, 'redirect'])->name('ctrader.connect');
+        Route::get('/ctrader/callback', [CTraderController::class, 'callback'])->name('ctrader.callback');
+        Route::post('/ctrader/sync', [CTraderController::class, 'sync'])->middleware('throttle:ctrader-sync');
+        Route::delete('/ctrader/connection', [CTraderController::class, 'disconnect']);
+        Route::post('/ctrader/commands/{id}/retry', [CTraderController::class, 'retry'])->whereNumber('id');
+        Route::post('/logout', [AuthController::class, 'logout']);
+        Route::get('/overview', [TradingController::class, 'overview']);
+        Route::get('/accounts', [TradingController::class, 'accounts']);
+        Route::post('/accounts', [TradingController::class, 'createAccount']);
+        Route::patch('/accounts/{id}', [TradingController::class, 'updateAccount'])->whereNumber('id');
+        Route::post('/rules', [TradingController::class, 'createRule']);
+        Route::patch('/rules/{id}', [TradingController::class, 'updateRule'])->whereNumber('id');
+        Route::put('/copy-pause', [TradingController::class, 'pause']);
+        Route::post('/paper-events', [TradingController::class, 'event']);
+        Route::get('/executions', [TradingController::class, 'executions']);
+        Route::get('/audit', [TradingController::class, 'auditEntries']);
+    });
+});

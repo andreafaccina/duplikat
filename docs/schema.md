@@ -1,0 +1,37 @@
+# Schema database
+
+Le migration sono la fonte eseguibile: `database/migrations/2026_12_01_000000_create_copy_trading_tables.php`.
+
+```mermaid
+erDiagram
+  users ||--o{ trading_accounts : owns
+  users ||--o{ copy_rules : owns
+  users ||--o{ trade_events : owns
+  users ||--o{ audit_entries : records
+  trading_accounts ||--o{ copy_rules : master_or_follower
+  trading_accounts ||--o{ trade_events : publishes
+  trade_events ||--o{ copy_executions : fans_out
+  copy_rules ||--o{ copy_executions : configures
+  copy_rules ||--o{ paper_positions : maps
+  trading_accounts ||--o{ paper_positions : holds
+```
+
+| Tabella | Campi essenziali | Vincoli / indici |
+|---|---|---|
+| users | name, email, password hash, copy_paused | email unique |
+| trading_accounts | user_id, platform, broker, login, name, mode=paper, currency=EUR, status, min/step/limits micros | identità unique user/platform/broker/login; user/id |
+| copy_rules | user_id, master_account_id, follower_account_id, multiplier_bps, symbols JSON, enabled | follower unique; user/master |
+| trade_events | user_id, master_account_id, event_id UUID, payload_hash, position_ref, kind, symbol, side, volume_micros | user/event_id unique; master/position_ref/kind unique |
+| copy_executions | user_id, trade_event_id, copy_rule_id, status, reason, volume_micros, processed_at | event/rule unique; user/id |
+| paper_positions | user_id, copy_rule_id, follower_account_id, position_ref, symbol, side, volume_micros, status | rule/position unique; follower/status |
+| audit_entries | user_id, action, context JSON, created_at | user/id |
+| jobs, failed_jobs | standard Laravel database queue | queue e failed UUID |
+| sessions, cache | standard Laravel session e rate limiter/cache | tabelle infrastrutturali |
+
+Un lotto = 1.000.000 micro-lotti, 1× = 10.000 basis points. Le grandezze usano interi a 64 bit, non float. La UI converte i valori per la presentazione; il backend usa aritmetica intera. Le specifiche paper sono uguali per ogni piattaforma: non riutilizzare queste assunzioni per broker reali.
+
+Ogni mutation, ingestione e worker prende `SELECT FOR UPDATE` sul proprietario; query applicative scoped a user_id. I legami tra conti e regole dello stesso proprietario sono validati in applicazione sotto tale lock, non mediante foreign key composite. Restrict on delete preserva il ledger. Non esiste eliminazione di conti/regole nel MVP: sospendere senza perdere la storia. SQLite è solo per sviluppo: non dimostra i lock o il throughput MySQL.
+
+MySQL usa InnoDB e collation `utf8mb4_0900_bin` per distinguere i riferimenti per maiuscole. Il worker risolve il proprietario fuori dalla transazione e prende il suo lock prima di qualsiasi lettura ordinaria nella transazione: questo evita snapshot di rischio obsoleti sotto REPEATABLE READ. Le operazioni critiche non leggono dalle repliche.
+
+L'audit applicativo non è un archivio immutabile/WORM. Per esigenze di retention e immutabilità esportarlo in storage dedicato con policy e accessi separati. Eseguire backup e provare il ripristino di database e APP_KEY, tenendoli separati.
