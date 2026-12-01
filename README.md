@@ -60,7 +60,7 @@ Perimetro del motore:
 
 Con Docker Linux: impostare CTRADER_CONNECTION_ID in `.env`, poi `docker compose --profile ctrader up -d ctrader-worker`. La build Docker e i test MySQL vanno verificati in un ambiente Linux disponibile.
 
-**Stato del collaudo:** l'utente deve ancora creare app e conti demo. Non sono stati autenticati conti cTrader né inviati ordini a un broker. I test automatici verificano OAuth, cifratura, demo-only, isolamento utenti, lease, copia, perdita di risposte, fill parziali, rischio e UI tramite risposte controllate. Il prossimo passo esterno è il collaudo con due demo reali e confronto degli esiti anche da cTrader.
+**Stato del collaudo:** 64 test backend e 6 test browser superati; handshake TLS/WebSocket con l'endpoint demo ufficiale verificato senza autenticazione. L'utente deve ancora creare app e conti demo: non sono stati autenticati conti cTrader né inviati ordini a un broker. I test automatici verificano OAuth, cifratura, demo-only, isolamento utenti, lease, copia, perdita di risposte, fill parziali, rischio e UI tramite risposte controllate. Il prossimo passo esterno è il collaudo con due demo reali e confronto degli esiti anche da cTrader. I test database locali usano SQLite; il collaudo MySQL resta da eseguire.
 
 ## Analisi e architettura
 

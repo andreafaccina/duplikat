@@ -27,6 +27,12 @@ erDiagram
 | audit_entries | user_id, action, context JSON, created_at | user/id |
 | jobs, failed_jobs | standard Laravel database queue | queue e failed UUID |
 | sessions, cache | standard Laravel session e rate limiter/cache | tabelle infrastrutturali |
+| ctrader_connections | user_id, access/refresh token cifrati, expires_at, status, last_error, heartbeat, lease | un collegamento per user; token e lease_owner nascosti dall'API |
+| ctrader_symbols | trading_account_id, broker_symbol_id, name, lot_size, min/max/step volume, details_at | account/symbol ID e account/name unique |
+| ctrader_copies | user_id, copy_rule_id, master/follower position ID, volumi iniziali/attuali, status | rule/master position unique |
+| ctrader_commands | UUID comando, connection/copy ID, kind, payload, status, error_code, broker IDs, timestamp | UUID unique; copy/status per riconciliazione |
+
+La migrazione cTrader aggiunge a trading_accounts il collegamento OAuth, broker_account_id e account_type. L'identità demo del broker è unica tra workspace, per evitare esecuzioni concorrenti sullo stesso conto attraverso utenti diversi. Le quantità cTrader sono centesimi di unità broker, non micro-lotti: il worker converte mediante lot_size con aritmetica intera a precisione arbitraria (brick/math), poi arrotonda allo step. I token richiedono APP_KEY stabile e non sono contenuti nei comandi.
 
 Un lotto = 1.000.000 micro-lotti, 1× = 10.000 basis points. Le grandezze usano interi a 64 bit, non float. La UI converte i valori per la presentazione; il backend usa aritmetica intera. Le specifiche paper sono uguali per ogni piattaforma: non riutilizzare queste assunzioni per broker reali.
 

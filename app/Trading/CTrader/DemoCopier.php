@@ -2,7 +2,14 @@
 
 namespace App\Trading\CTrader;
 
-use App\Models\{AuditEntry, CTraderCommand, CTraderConnection, CTraderCopy, CTraderSymbol, CopyRule, TradingAccount, User};
+use App\Models\AuditEntry;
+use App\Models\CopyRule;
+use App\Models\CTraderCommand;
+use App\Models\CTraderConnection;
+use App\Models\CTraderCopy;
+use App\Models\CTraderSymbol;
+use App\Models\TradingAccount;
+use App\Models\User;
 use Brick\Math\BigInteger;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
@@ -19,6 +26,7 @@ class DemoCopier
         $accounts = TradingAccount::where('user_id', $connection->user_id)->where('ctrader_connection_id', $connection->id)
             ->where('mode', 'ctrader_demo')->get()->keyBy('id');
         $snapshots = [];
+        $pendingPositionIds = [];
         foreach ($accounts as $account) {
             $this->leases->renew($connection->id, $leaseOwner);
             $client->request(2102, ['ctidTraderAccountId' => (int) $account->broker_account_id, 'accessToken' => $token], 2103);
@@ -27,6 +35,7 @@ class DemoCopier
                 throw new RuntimeException('ctrader_account_response_mismatch');
             }
             $snapshots[$account->id] = collect($result['position'] ?? [])->keyBy(fn (array $position): string => (string) $position['positionId'])->all();
+            $pendingPositionIds[$account->id] = collect($result['order'] ?? [])->pluck('positionId')->filter()->map('strval')->all();
         }
 
         $this->reconcileUncertain($connection, $snapshots, $client, $leaseOwner);
@@ -39,6 +48,9 @@ class DemoCopier
             foreach ($sources as $positionId => $source) {
                 $observed = CTraderCopy::where('copy_rule_id', $rule->id)->where('master_position_id', (string) $positionId)->first();
                 if (! $observed || ($observed->status === 'observing' && ! CTraderCommand::where('ctrader_copy_id', $observed->id)->exists())) {
+                    if (in_array((string) $positionId, $pendingPositionIds[$master->id], true)) {
+                        continue;
+                    }
                     $this->observe($connection, $rule, $master, $follower, $source, $snapshots[$follower->id], $client, $leaseOwner, $observed);
                 }
             }
@@ -77,6 +89,7 @@ class DemoCopier
         }
         if ($reason) {
             $this->ignore($copy, $reason);
+
             return;
         }
         $volume = BigInteger::of($copy->master_initial_volume)->multipliedBy($rule->multiplier_bps)
@@ -84,6 +97,7 @@ class DemoCopier
         $volume = intdiv($volume, $targetSymbol->step_volume) * $targetSymbol->step_volume;
         if ($volume < $targetSymbol->min_volume || $volume > $targetSymbol->max_volume) {
             $this->ignore($copy, 'broker_volume_limit');
+
             return;
         }
         $payload = ['ctidTraderAccountId' => (int) $follower->broker_account_id, 'symbolId' => (int) $targetSymbol->broker_symbol_id,
@@ -103,6 +117,7 @@ class DemoCopier
         $remote = $positions[$copy->follower_position_id] ?? null;
         if (! $remote) {
             $copy->update(['status' => $source ? 'externally_closed' : 'closed', 'follower_volume' => 0]);
+
             return;
         }
         if (in_array($copy->status, ['closed', 'externally_closed'], true)) {
@@ -125,6 +140,7 @@ class DemoCopier
                 'ctidTraderAccountId' => (int) $follower->broker_account_id, 'positionId' => (int) $copy->follower_position_id,
                 'volume' => $currentVolume - $desiredVolume,
             ], $positions, $client, $leaseOwner);
+
             return;
         }
         if ($source && ! $this->protectionMatches($source, $remote)) {
@@ -166,6 +182,7 @@ class DemoCopier
                 $reason ??= $this->riskRejection($currentFollower, $copy, (int) $payload['volume'], $positions);
                 if ($reason) {
                     $this->ignore($copy, $reason);
+
                     return null;
                 }
             }
@@ -178,6 +195,7 @@ class DemoCopier
                 $payload['label'] = 'dk-'.$uuid;
                 $payload['clientOrderId'] = $uuid;
             }
+
             return CTraderCommand::create([
                 'user_id' => $owner->id, 'ctrader_connection_id' => $connection->id, 'ctrader_copy_id' => $copy->id,
                 'command_id' => $uuid, 'kind' => $kind, 'payload' => $payload, 'status' => 'submitting',
@@ -189,7 +207,9 @@ class DemoCopier
             return;
         }
         try {
-            $result = $client->request(match ($kind) { 'open' => 2106, 'close' => 2111, 'amend' => 2110 }, $command->payload, 2126, $command->command_id);
+            $result = $client->request(match ($kind) {
+                'open' => 2106, 'close' => 2111, 'amend' => 2110
+            }, $command->payload, 2126, $command->command_id);
             if ((string) ($result['ctidTraderAccountId'] ?? '') !== (string) $follower->broker_account_id || empty($result['position']['positionId'])) {
                 throw new RuntimeException('ctrader_execution_response_mismatch');
             }
@@ -238,6 +258,7 @@ class DemoCopier
             }
             $exposure += BigInteger::of($position['tradeData']['volume'])->multipliedBy(1000000)->quotient($positionSymbol->lot_size)->toInt();
         }
+
         return $exposure > $follower->max_exposure_micros ? 'max_exposure_exceeded' : null;
     }
 
@@ -262,6 +283,7 @@ class DemoCopier
                     $volume = (int) $remote['tradeData']['volume'];
                     if ($volume >= $command->requested_volume || $this->terminalOpenOrder($client, $command, (string) $remote['positionId'])) {
                         $this->complete($command, $copy, (string) $remote['positionId'], $volume, $leaseOwner);
+
                         continue;
                     }
                 } else {
@@ -277,10 +299,12 @@ class DemoCopier
                         if (in_array($status, [3, 4, 5, 'ORDER_STATUS_REJECTED', 'ORDER_STATUS_EXPIRED', 'ORDER_STATUS_CANCELLED'], true) && (int) ($order['executedVolume'] ?? 0) === 0) {
                             $command->update(['status' => 'rejected', 'error_code' => 'terminal_order_not_filled', 'finished_at' => now()]);
                             $copy->update(['status' => 'rejected']);
+
                             continue 2;
                         }
                         if (in_array($status, [2, 'ORDER_STATUS_FILLED'], true) && ! empty($order['positionId']) && ! isset($positions[(string) $order['positionId']])) {
                             $this->complete($command, $copy, (string) $order['positionId'], 0, $leaseOwner, (string) $order['orderId']);
+
                             continue 2;
                         }
                     }
@@ -291,6 +315,7 @@ class DemoCopier
                 if (($command->kind === 'close' && $volume <= $command->before_volume - $command->requested_volume)
                     || ($command->kind === 'amend' && $remote && $this->protectionMatches($command->payload, $remote))) {
                     $this->complete($command, $copy, (string) $copy->follower_position_id, $volume, $leaseOwner);
+
                     continue;
                 }
             }
@@ -306,6 +331,7 @@ class DemoCopier
                 return true;
             }
         }
+
         return false;
     }
 
@@ -317,6 +343,7 @@ class DemoCopier
             if ($connection->lease_owner !== $leaseOwner || ! $connection->lease_expires_at?->isFuture()) {
                 CTraderCommand::whereKey($command->id)->where('status', '!=', 'filled')
                     ->update(['status' => 'unknown', 'broker_position_id' => $positionId, 'broker_order_id' => $orderId ?: null, 'error_code' => 'worker_lease_lost_after_send']);
+
                 return;
             }
             $command->update(['status' => 'filled', 'broker_position_id' => $positionId, 'broker_order_id' => $orderId ?: null, 'error_code' => null, 'finished_at' => now()]);
@@ -335,6 +362,7 @@ class DemoCopier
                 return false;
             }
         }
+
         return true;
     }
 

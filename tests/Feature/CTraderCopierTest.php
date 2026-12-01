@@ -1,9 +1,19 @@
 <?php
+
 namespace Tests\Feature;
 
-use App\Models\{CTraderCommand, CTraderConnection, CTraderCopy, CTraderSymbol, CopyRule, TradingAccount, User};
-use App\Trading\CTrader\{AmbiguousResult, ConnectionLease, DemoClientContract, DemoCopier};
+use App\Models\CopyRule;
+use App\Models\CTraderCommand;
+use App\Models\CTraderConnection;
+use App\Models\CTraderCopy;
+use App\Models\CTraderSymbol;
+use App\Models\TradingAccount;
+use App\Models\User;
+use App\Trading\CTrader\AmbiguousResult;
+use App\Trading\CTrader\ConnectionLease;
+use App\Trading\CTrader\DemoClientContract;
 use App\Trading\CTrader\DemoClientFactory;
+use App\Trading\CTrader\DemoCopier;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Str;
 use RuntimeException;
@@ -40,6 +50,7 @@ class CTraderCopierTest extends TestCase
         ];
         $lease = (string) Str::uuid();
         $this->assertTrue(app(ConnectionLease::class)->acquire($connection->id, $lease));
+
         return [$connection, $master, $follower, $rule, $broker, $lease];
     }
 
@@ -86,8 +97,12 @@ class CTraderCopierTest extends TestCase
     {
         [$connection, , , , $broker, $lease] = $this->scenario();
         $broker->loseReplyAfterOpening = true;
-        try { $this->cycle($connection, $broker, $lease); $this->fail('Expected ambiguous execution'); }
-        catch (AmbiguousResult) { $this->assertDatabaseHas('ctrader_commands', ['status' => 'unknown']); }
+        try {
+            $this->cycle($connection, $broker, $lease);
+            $this->fail('Expected ambiguous execution');
+        } catch (AmbiguousResult) {
+            $this->assertDatabaseHas('ctrader_commands', ['status' => 'unknown']);
+        }
 
         $this->cycle($connection, $broker, $lease);
 
@@ -101,7 +116,10 @@ class CTraderCopierTest extends TestCase
     {
         [$connection, , , , $broker, $lease] = $this->scenario();
         $broker->loseReplyBeforeOpening = true;
-        try { $this->cycle($connection, $broker, $lease); } catch (AmbiguousResult) {}
+        try {
+            $this->cycle($connection, $broker, $lease);
+        } catch (AmbiguousResult) {
+        }
 
         $this->cycle($connection, $broker, $lease);
         $this->cycle($connection, $broker, $lease);
@@ -115,7 +133,10 @@ class CTraderCopierTest extends TestCase
     {
         [$connection, , , , $broker, $lease] = $this->scenario();
         $broker->loseReplyAfterOpening = true;
-        try { $this->cycle($connection, $broker, $lease); } catch (AmbiguousResult) {}
+        try {
+            $this->cycle($connection, $broker, $lease);
+        } catch (AmbiguousResult) {
+        }
         $broker->positions['102']['9001']['tradeData']['volume'] = 200000;
 
         $this->cycle($connection, $broker, $lease);
@@ -158,14 +179,32 @@ class CTraderCopierTest extends TestCase
         $this->assertDatabaseHas('ctrader_commands', ['status' => 'filled']);
     }
 
+    public function test_master_order_with_remaining_pending_fills_is_not_copied_prematurely(): void
+    {
+        [$connection, , , , $broker, $lease] = $this->scenario();
+        $broker->orders['101'] = [['positionId' => 7001, 'orderStatus' => 1]];
+
+        $this->cycle($connection, $broker, $lease);
+
+        $this->assertSame(0, $broker->opens);
+        $this->assertDatabaseCount('ctrader_copies', 0);
+        $broker->orders['101'] = [];
+        $this->cycle($connection, $broker, $lease);
+        $this->assertSame(1, $broker->opens);
+    }
+
     public function test_completion_after_losing_lease_is_reconciled_by_the_new_worker(): void
     {
         [$connection, , , , $broker, $lease] = $this->scenario();
         $replacement = (string) Str::uuid();
         $broker->afterOpen = fn () => CTraderConnection::whereKey($connection->id)->update(['lease_owner' => $replacement]);
 
-        try { $this->cycle($connection, $broker, $lease); $this->fail('Lost lease must stop old worker'); }
-        catch (RuntimeException $exception) { $this->assertSame('ctrader_worker_lease_lost', $exception->getMessage()); }
+        try {
+            $this->cycle($connection, $broker, $lease);
+            $this->fail('Lost lease must stop old worker');
+        } catch (RuntimeException $exception) {
+            $this->assertSame('ctrader_worker_lease_lost', $exception->getMessage());
+        }
 
         $this->assertDatabaseHas('ctrader_commands', ['status' => 'unknown', 'error_code' => 'worker_lease_lost_after_send']);
         $this->assertDatabaseHas('ctrader_copies', ['follower_position_id' => null]);
@@ -232,8 +271,12 @@ class CTraderCopierTest extends TestCase
         $this->assertFalse(app(ConnectionLease::class)->acquire($connection->id, (string) Str::uuid()));
         $connection->update(['status' => 'revoked']);
 
-        try { $this->cycle($connection, $broker, $lease); $this->fail('Revoked connection must stop'); }
-        catch (RuntimeException $exception) { $this->assertSame('ctrader_worker_lease_lost', $exception->getMessage()); }
+        try {
+            $this->cycle($connection, $broker, $lease);
+            $this->fail('Revoked connection must stop');
+        } catch (RuntimeException $exception) {
+            $this->assertSame('ctrader_worker_lease_lost', $exception->getMessage());
+        }
 
         $this->assertSame(0, $broker->requests);
         $this->assertDatabaseCount('ctrader_commands', 0);
@@ -254,44 +297,79 @@ class CTraderCopierTest extends TestCase
 class DemoBrokerFake implements DemoClientContract
 {
     public array $positions = ['101' => [], '102' => []];
+
+    public array $orders = ['101' => [], '102' => []];
+
     public int $opens = 0;
+
     public int $amends = 0;
+
     public int $requests = 0;
+
     public bool $loseReplyAfterOpening = false;
+
     public bool $loseReplyBeforeOpening = false;
+
     public array $orderHistory = [];
+
     public ?\Closure $afterOpen = null;
+
     public function connect(): void {}
+
     public function close(): void {}
+
     public function drain(): void {}
+
     public function request(int $type, array $payload, int $expectedType, ?string $messageId = null): array
     {
         $this->requests++;
         $accountId = (string) $payload['ctidTraderAccountId'];
-        if ($type === 2102) { return ['ctidTraderAccountId' => (int) $accountId]; }
-        if ($type === 2124) { return ['ctidTraderAccountId' => (int) $accountId, 'position' => array_values($this->positions[$accountId])]; }
-        if (in_array($type, [2175, 2183], true)) { return ['ctidTraderAccountId' => (int) $accountId, 'order' => $this->orderHistory, 'hasMore' => false]; }
+        if ($type === 2102) {
+            return ['ctidTraderAccountId' => (int) $accountId];
+        }
+        if ($type === 2124) {
+            return ['ctidTraderAccountId' => (int) $accountId, 'position' => array_values($this->positions[$accountId]), 'order' => $this->orders[$accountId]];
+        }
+        if (in_array($type, [2175, 2183], true)) {
+            return ['ctidTraderAccountId' => (int) $accountId, 'order' => $this->orderHistory, 'hasMore' => false];
+        }
         if ($type === 2106) {
             $this->opens++;
-            if ($this->loseReplyBeforeOpening) { $this->loseReplyBeforeOpening = false; throw new AmbiguousResult($messageId); }
+            if ($this->loseReplyBeforeOpening) {
+                $this->loseReplyBeforeOpening = false;
+                throw new AmbiguousResult($messageId);
+            }
             $positionId = (string) (9000 + $this->opens);
             $position = ['positionId' => (int) $positionId, 'positionStatus' => 1, 'tradeData' => ['symbolId' => $payload['symbolId'], 'volume' => $payload['volume'], 'tradeSide' => $payload['tradeSide'], 'label' => $payload['label']]];
             $this->positions[$accountId][$positionId] = $position;
-            if ($this->afterOpen) { ($this->afterOpen)(); }
-            if ($this->loseReplyAfterOpening) { $this->loseReplyAfterOpening = false; throw new AmbiguousResult($messageId); }
+            if ($this->afterOpen) {
+                ($this->afterOpen)();
+            }
+            if ($this->loseReplyAfterOpening) {
+                $this->loseReplyAfterOpening = false;
+                throw new AmbiguousResult($messageId);
+            }
         } elseif ($type === 2111) {
             $positionId = (string) $payload['positionId'];
             $position = $this->positions[$accountId][$positionId];
             $position['tradeData']['volume'] -= $payload['volume'];
-            if ($position['tradeData']['volume'] === 0) { unset($this->positions[$accountId][$positionId]); $position['positionStatus'] = 2; }
-            else { $this->positions[$accountId][$positionId] = $position; }
+            if ($position['tradeData']['volume'] === 0) {
+                unset($this->positions[$accountId][$positionId]);
+                $position['positionStatus'] = 2;
+            } else {
+                $this->positions[$accountId][$positionId] = $position;
+            }
         } elseif ($type === 2110) {
             $this->amends++;
             $positionId = (string) $payload['positionId'];
             $position = $this->positions[$accountId][$positionId];
-            $position['stopLoss'] = $payload['stopLoss']; $position['takeProfit'] = $payload['takeProfit'];
+            $position['stopLoss'] = $payload['stopLoss'];
+            $position['takeProfit'] = $payload['takeProfit'];
             $this->positions[$accountId][$positionId] = $position;
-        } else { throw new RuntimeException('Unexpected protocol type '.$type); }
+        } else {
+            throw new RuntimeException('Unexpected protocol type '.$type);
+        }
+
         return ['ctidTraderAccountId' => (int) $accountId, 'executionType' => $type === 2110 ? 4 : 3, 'position' => $position, 'order' => ['orderId' => 10001]];
     }
 }

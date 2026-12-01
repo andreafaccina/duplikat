@@ -1,7 +1,7 @@
 # Duplikat — architettura e decisioni
 
 ## Obiettivo e perimetro MVP
-Configurazione SaaS Laravel 13 / PHP 8.4+, Vue 3, Bootstrap 5, MySQL 8.4 LTS / InnoDB in produzione. SQLite per sviluppo e test. Primo incremento eseguibile: autenticazione sessione, isolamento per proprietario, conti paper, regole dirette master → follower, simulazione di aperture e chiusure complete, rischio, registro esecuzioni e sospensione globale. Nessun ordine reale viene inviato. Registrare MT4/MT5/cTrader identifica la piattaforma prevista, non stabilisce una connessione broker.
+Configurazione SaaS Laravel 13 / PHP 8.4+, Vue 3, Bootstrap 5, MySQL 8.4 LTS / InnoDB come destinazione di produzione. SQLite per sviluppo e test. Il motore paper offre simulazione e registro; il nuovo connettore cTrader demo aggiunge OAuth, import e copia delle posizioni tramite API ufficiale JSON. Il form manuale crea sempre conti paper: soltanto OAuth può importare conti cTrader demo. L'ambiente live è escluso. Il collaudo con broker deve ancora essere eseguito: l'utente non ha ancora creato app e conti demo.
 
 ## Scelta delle tecnologie
 | Componente | Scelta | Motivazione / alternative |
@@ -15,6 +15,12 @@ Configurazione SaaS Laravel 13 / PHP 8.4+, Vue 3, Bootstrap 5, MySQL 8.4 LTS / I
 | Connettore MT4 | EA MQL4 + bridge Windows | Stato terminale e WebRequest; API broker/Manager solo con accordo e diritti verificati |
 | Connettore MT5 | EA MQL5 oppure agent Python Windows + terminale | Python non è una API cloud indipendente; isolare processi/terminali e supervisionarli |
 | Altre piattaforme | Adapter per capability | Dichiarare supporto a market/pending, hedging/netting, partial fill e modifica SL/TP |
+
+Implementazione attuale cTrader: processo Laravel `ctrader:work` con JSON su WSS TLS, usando phrity/websocket 4.1.0; endpoint demo fisso. Evita un secondo runtime nell'MVP. La scelta .NET/Protobuf nella tabella resta l'alternativa per un gateway separato a scala maggiore.
+
+Il worker mantiene un lease con fencing, autentica i conti demo importati e usa snapshot autorevoli per copia e riconciliazione. I comandi vengono committati prima dell'invio e le chiamate broker avvengono fuori dalle transazioni. Stati principali: submitting → filled/rejected/unknown; gli unknown non vengono reinviati. Label, clientOrderId e storico ordini consentono il recupero; un fill parziale non viene assunto definitivo senza evidenza terminale. Le chiusure e la gestione delle posizioni continuano durante una sospensione delle nuove aperture.
+
+Perimetro demo: market su conti hedged, EURUSD/GBPUSD con stesso nome su entrambi i conti, sizing con specifiche broker, chiusure complete/parziali e sincronizzazione SL/TP dopo il fill. Non copia ordini pendenti, posizioni preesistenti/obsolete né incrementi del volume master; non garantisce latenza o rischio monetario. Setup e limiti del collaudo sono nel README.
 
 Node/TypeScript è una valida alternativa per gateway JSON/WebSocket; Go per un router ad alto throughput. Nessuno dei due elimina i vincoli dei terminali MetaTrader. Preferenza C# per cTrader grazie all'SDK ufficiale; nessun microservizio aggiuntivo per la sola configurazione.
 

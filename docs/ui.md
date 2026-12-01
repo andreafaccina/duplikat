@@ -12,7 +12,8 @@ Duplikat riprende il modello mentale account → master/follower → impostazion
 | Impostazioni copia | Master/follower, moltiplicatore fisso, filtro simboli, toggle regola |
 | Registro | Esiti pending/simulated/rejected, motivi e paginazione cursor |
 | Audit | Configurazioni ed eventi accettati, paginazione cursor |
+| cTrader demo | Stato configurazione server, OAuth, import demo, heartbeat, copie broker, comandi e rivalutazione dei soli close/amend rifiutati |
 
 Frontend Vue 3 same-origin montato su Blade. `resources/js/api.js` centralizza JSON, cookie, CSRF ed errori. `App.vue` contiene viste e stato dell'MVP; separare componenti e introdurre router/Pinia quando compaiono pagine condivisibili e più flussi, non prima. Bootstrap 5 come base; CSS per layout e tema. Nessun CDN o font remoto necessario. Polling overview ogni 7 secondi quando la scheda è visibile e il drawer chiuso; sostituire con Reverb/SSE aggregato dopo misure sui carichi.
 
-Le funzioni avanzate del riferimento (SL/TP, reverse, pending, mapping simboli e configurazioni ereditate) non sono presentate come operative. Il contratto UI deve seguire le capability del connettore: un'opzione salvabile senza un effetto reale sull'esecuzione sarebbe fuorviante.
+Il connettore demo sincronizza SL/TP dalle posizioni master; il paper resta limitato alle aperture/chiusure complete. Reverse, copia pending, mapping manuale e configurazioni ereditate non sono operative. Le regole non possono mescolare paper/demo o collegamenti OAuth differenti. Il simulatore crea esclusivamente eventi paper; i trade demo vanno aperti da cTrader. La UI separa l'autorizzazione salvata dall'ultimo heartbeat, senza dichiarare una connessione broker verificata sulla sola presenza del token.

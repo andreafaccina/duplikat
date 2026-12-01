@@ -4,7 +4,10 @@ namespace App\Console\Commands;
 
 use App\Models\CTraderConnection;
 use App\Services\CTraderOAuth;
-use App\Trading\CTrader\{ConnectionLease, DemoClientFactory, DemoCopier, ProtocolException};
+use App\Trading\CTrader\ConnectionLease;
+use App\Trading\CTrader\DemoClientFactory;
+use App\Trading\CTrader\DemoCopier;
+use App\Trading\CTrader\ProtocolException;
 use Illuminate\Console\Command;
 use Illuminate\Support\Sleep;
 use Illuminate\Support\Str;
@@ -20,6 +23,7 @@ class CTraderWork extends Command
     {
         if (! $oauth->configured()) {
             $this->error('Configurare CTRADER_CLIENT_ID, CTRADER_CLIENT_SECRET e CTRADER_REDIRECT_URI sul server.');
+
             return self::FAILURE;
         }
         $connectionId = (int) $this->argument('connection');
@@ -27,11 +31,14 @@ class CTraderWork extends Command
         $owner = (string) Str::uuid();
         if (! $connection || ! $leases->acquire($connectionId, $owner)) {
             $this->error('Collegamento non disponibile, revocato o già gestito da un worker.');
+
             return self::FAILURE;
         }
         $running = true;
         if (extension_loaded('pcntl')) {
-            $this->trap([SIGTERM, SIGINT], function () use (&$running): void { $running = false; });
+            $this->trap([SIGTERM, SIGINT], function () use (&$running): void {
+                $running = false;
+            });
         }
         $client = null;
         $failures = 0;
@@ -49,9 +56,13 @@ class CTraderWork extends Command
                     $failures = 0;
                     if ($this->option('once')) {
                         $this->info('Riconciliazione demo completata.');
+
                         return self::SUCCESS;
                     }
-                    Sleep::for(max(1, min(5, (int) $this->option('sleep'))))->seconds();
+                    for ($second = 0; $second < max(1, min(5, (int) $this->option('sleep'))); $second++) {
+                        $client->drain();
+                        Sleep::for(1)->seconds();
+                    }
                 } catch (Throwable $e) {
                     $client?->close();
                     $client = null;
@@ -73,6 +84,7 @@ class CTraderWork extends Command
             $client?->close();
             $leases->release($connectionId, $owner);
         }
+
         return self::SUCCESS;
     }
 }
