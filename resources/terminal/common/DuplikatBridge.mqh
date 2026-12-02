@@ -1,0 +1,378 @@
+#ifndef DUPLIKAT_BRIDGE_MQH
+#define DUPLIKAT_BRIDGE_MQH
+
+// Shared by the MT4/MT5 demo EAs. No terminal or broker password leaves the EA.
+struct BridgeCommand
+{
+   string id;
+   string kind;
+   string symbol;
+   string side;
+   long volume_micros;
+   string ticket;
+   double stop_loss;
+   double take_profit;
+   int magic;
+   long issued_at;
+   long expires_at;
+};
+
+struct BridgeReceipt
+{
+   string command_id;
+   string status;
+   string ticket;
+   long volume_micros;
+   string error_code;
+};
+
+string bridge_base_url="";
+string bridge_token="";
+string bridge_session="";
+string bridge_journal_directory="";
+string bridge_pending_body="";
+long bridge_sequence=1;
+long bridge_pending_observed_at=0;
+BridgeReceipt bridge_receipt;
+bool bridge_has_receipt=false;
+bool bridge_polling=false;
+int bridge_last_http_status=0;
+
+long BridgeNowMillis()
+{
+   return (long)TimeGMT()*1000;
+}
+
+string BridgeJsonString(const string value)
+{
+   string result="\"";
+   for(int index=0;index<StringLen(value);index++)
+   {
+      ushort character=StringGetCharacter(value,index);
+      if(character==34) result+="\\\"";
+      else if(character==92) result+="\\\\";
+      else if(character<32) result+=StringFormat("\\u%04x",character);
+      else result+=ShortToString(character);
+   }
+   return result+"\"";
+}
+
+bool BridgeDigits(const string value)
+{
+   if(StringLen(value)<1 || StringLen(value)>19 || (StringLen(value)>1 && StringGetCharacter(value,0)==48)) return false;
+   for(int index=0;index<StringLen(value);index++)
+   {
+      ushort character=StringGetCharacter(value,index);
+      if(character<48 || character>57) return false;
+   }
+   long parsed=StringToInteger(value);
+   return parsed>=0 && IntegerToString(parsed)==value;
+}
+
+bool BridgeUuid(const string value)
+{
+   if(StringLen(value)!=36) return false;
+   for(int index=0;index<36;index++)
+   {
+      ushort character=StringGetCharacter(value,index);
+      if(index==8 || index==13 || index==18 || index==23)
+      {
+         if(character!=45) return false;
+      }
+      else if(!((character>=48 && character<=57) || (character>=97 && character<=102) || (character>=65 && character<=70))) return false;
+   }
+   return true;
+}
+
+bool BridgeDecimal(const string value)
+{
+   if(StringLen(value)<1 || StringLen(value)>25) return false;
+   int dots=0;
+   int digits=0;
+   for(int index=0;index<StringLen(value);index++)
+   {
+      ushort character=StringGetCharacter(value,index);
+      if(character==46) dots++;
+      else if(character>=48 && character<=57) digits++;
+      else return false;
+   }
+   return dots<=1 && digits>0 && StringToDouble(value)>=0 && StringToDouble(value)<1000000000;
+}
+
+string BridgeReceiptJson()
+{
+   if(!bridge_has_receipt) return "[]";
+   string ticket=bridge_receipt.ticket=="" ? "null" : BridgeJsonString(bridge_receipt.ticket);
+   string volume=bridge_receipt.volume_micros<0 ? "null" : IntegerToString(bridge_receipt.volume_micros);
+   string error=bridge_receipt.error_code=="" ? "null" : BridgeJsonString(bridge_receipt.error_code);
+   return "[{\"command_id\":"+BridgeJsonString(bridge_receipt.command_id)+",\"status\":"+BridgeJsonString(bridge_receipt.status)+
+          ",\"ticket\":"+ticket+",\"volume_micros\":"+volume+",\"error_code\":"+error+"}]";
+}
+
+string BridgeJournalPath(const string commandId)
+{
+   return bridge_journal_directory+commandId+".csv";
+}
+
+bool BridgeReadReceiptHandle(const int handle,const string commandId,BridgeReceipt &receipt)
+{
+   if(!FileSeek(handle,0,SEEK_SET)) return false;
+   receipt.command_id=FileReadString(handle);
+   receipt.status=FileReadString(handle);
+   receipt.ticket=FileReadString(handle);
+   string volume=FileReadString(handle);
+   receipt.error_code=FileReadString(handle);
+   if(receipt.command_id!=commandId || (receipt.status!="filled" && receipt.status!="rejected" && receipt.status!="unknown")) return false;
+   if(volume!="-1" && !BridgeDigits(volume)) return false;
+   receipt.volume_micros=StringToInteger(volume);
+   return true;
+}
+
+bool BridgeReadReceipt(const string commandId,BridgeReceipt &receipt)
+{
+   if(!BridgeUuid(commandId)) return false;
+   int handle=FileOpen(BridgeJournalPath(commandId),FILE_READ|FILE_CSV|FILE_ANSI|FILE_COMMON,'|');
+   if(handle==INVALID_HANDLE) return false;
+   bool valid=BridgeReadReceiptHandle(handle,commandId,receipt);
+   FileClose(handle);
+   return valid;
+}
+
+bool BridgeSavePending(const string commandId)
+{
+   int handle=FileOpen(bridge_journal_directory+"pending.txt",FILE_WRITE|FILE_TXT|FILE_ANSI|FILE_COMMON);
+   if(handle==INVALID_HANDLE) return false;
+   uint written=FileWriteString(handle,commandId+"\r\n");
+   FileFlush(handle);
+   FileClose(handle);
+   return written>0;
+}
+
+void BridgeUnknownReceipt(const string commandId,const string errorCode)
+{
+   bridge_receipt.command_id=commandId;
+   bridge_receipt.status="unknown";
+   bridge_receipt.ticket="";
+   bridge_receipt.volume_micros=-1;
+   bridge_receipt.error_code=errorCode;
+   bridge_has_receipt=true;
+}
+
+bool BridgeWriteReceipt(const int handle,const BridgeReceipt &receipt)
+{
+   if(!FileSeek(handle,0,SEEK_SET)) return false;
+   uint written=FileWrite(handle,receipt.command_id,receipt.status,receipt.ticket,IntegerToString(receipt.volume_micros),receipt.error_code);
+   FileFlush(handle);
+   return written>0;
+}
+
+bool BridgeAllowedUrl(const string url,const bool allowLocalHttp)
+{
+   if(StringFind(url,"?")>=0 || StringFind(url,"#")>=0 || StringFind(url,"\\")>=0) return false;
+   for(int index=0;index<StringLen(url);index++)
+   {
+      ushort character=StringGetCharacter(url,index);
+      if(character<=32 || character==127) return false;
+   }
+   bool secure=StringFind(url,"https://")==0;
+   if(!secure && (!allowLocalHttp || StringFind(url,"http://")!=0)) return false;
+   string authority=StringSubstr(url,secure ? 8 : 7);
+   int slash=StringFind(authority,"/");
+   if(slash>=0) authority=StringSubstr(authority,0,slash);
+   if(authority=="" || StringFind(authority,"@")>=0) return false;
+   string host=authority;
+   int colon=StringFind(authority,":");
+   if(colon>=0)
+   {
+      host=StringSubstr(authority,0,colon);
+      string port=StringSubstr(authority,colon+1);
+      if(!BridgeDigits(port) || StringToInteger(port)<1 || StringToInteger(port)>65535) return false;
+   }
+   for(int index=0;index<StringLen(host);index++)
+   {
+      ushort character=StringGetCharacter(host,index);
+      if(!((character>=48 && character<=57) || (character>=65 && character<=90) || (character>=97 && character<=122) || character==45 || character==46)) return false;
+   }
+   return host!="" && (secure || host=="localhost" || host=="127.0.0.1");
+}
+
+bool BridgeInitialize(string baseUrl,const string token,const bool allowLocalHttp,const string identityScope)
+{
+   while(StringLen(baseUrl)>0 && StringSubstr(baseUrl,StringLen(baseUrl)-1)=="/") baseUrl=StringSubstr(baseUrl,0,StringLen(baseUrl)-1);
+   if(!BridgeAllowedUrl(baseUrl,allowLocalHttp) || StringLen(token)<32 || StringLen(token)>200 || StringFind(token,"\r")>=0 || StringFind(token,"\n")>=0)
+   {
+      Print("Duplikat: invalid server URL or agent token. HTTPS is required; HTTP is restricted to explicit loopback development.");
+      return false;
+   }
+   bridge_base_url=baseUrl;
+   bridge_token=token;
+   uint scopeHash=2166136261;
+   string scope=baseUrl+"|"+identityScope;
+   for(int index=0;index<StringLen(scope);index++) scopeHash=(scopeHash^(uint)StringGetCharacter(scope,index))*16777619;
+   bridge_journal_directory="Duplikat\\"+StringFormat("%08x",scopeHash)+"\\";
+   MathSrand((int)(GetTickCount()^(uint)GetMicrosecondCount()));
+   bridge_session=StringFormat("s%08x%08x%08x%08x",GetTickCount(),(uint)GetMicrosecondCount(),(uint)TimeLocal(),(uint)MathRand());
+   bridge_sequence=1;
+   bridge_pending_body="";
+   bridge_has_receipt=false;
+   int handle=FileOpen(bridge_journal_directory+"pending.txt",FILE_READ|FILE_TXT|FILE_ANSI|FILE_COMMON);
+   if(handle!=INVALID_HANDLE)
+   {
+      string pending=FileReadString(handle);
+      FileClose(handle);
+      if(BridgeUuid(pending))
+      {
+         if(!BridgeReadReceipt(pending,bridge_receipt)) BridgeUnknownReceipt(pending,"LOCAL_JOURNAL_UNREADABLE");
+         bridge_has_receipt=true;
+      }
+   }
+   return true;
+}
+
+bool BridgeParseCommand(const string line,BridgeCommand &command)
+{
+   string fields[];
+   if(StringSplit(line,'|',fields)!=12 || fields[0]!="COMMAND" || !BridgeUuid(fields[1])) return false;
+   if(fields[2]!="open" && fields[2]!="close" && fields[2]!="amend") return false;
+   if(fields[3]!="EURUSD" && fields[3]!="GBPUSD") return false;
+   if(fields[4]!="buy" && fields[4]!="sell") return false;
+   if(!BridgeDigits(fields[5]) || !BridgeDigits(fields[6]) || !BridgeDecimal(fields[7]) || !BridgeDecimal(fields[8]) ||
+      !BridgeDigits(fields[9]) || !BridgeDigits(fields[10]) || !BridgeDigits(fields[11])) return false;
+   long volume=StringToInteger(fields[5]);
+   long magic=StringToInteger(fields[9]);
+   long issued=StringToInteger(fields[10]);
+   long expires=StringToInteger(fields[11]);
+   if(volume>100000000 || magic<1 || magic>2147483647 || (fields[2]!="amend" && volume<1)) return false;
+   if(fields[2]=="open" && fields[6]!="0") return false;
+   if(fields[2]!="open" && StringToInteger(fields[6])<1) return false;
+   if(issued<1 || expires<=issued || expires-issued>60000) return false;
+   command.id=fields[1]; command.kind=fields[2]; command.symbol=fields[3]; command.side=fields[4];
+   command.volume_micros=volume; command.ticket=fields[6]; command.stop_loss=StringToDouble(fields[7]); command.take_profit=StringToDouble(fields[8]);
+   command.magic=(int)magic; command.issued_at=issued; command.expires_at=expires;
+   return true;
+}
+
+void BridgeRunCommand(const BridgeCommand &command)
+{
+   if(bridge_has_receipt)
+   {
+      Print("Duplikat: waiting for receipt acknowledgement; command not executed.");
+      return;
+   }
+   if(FileIsExist(BridgeJournalPath(command.id),FILE_COMMON))
+   {
+      if(!BridgeReadReceipt(command.id,bridge_receipt)) BridgeUnknownReceipt(command.id,"LOCAL_JOURNAL_LOCKED");
+      bridge_has_receipt=true;
+      BridgeSavePending(command.id);
+      return;
+   }
+   // No FILE_SHARE_*: the command journal remains exclusively locked throughout the terminal operation.
+   int handle=FileOpen(BridgeJournalPath(command.id),FILE_READ|FILE_WRITE|FILE_CSV|FILE_ANSI|FILE_COMMON,'|');
+   if(handle==INVALID_HANDLE)
+   {
+      BridgeUnknownReceipt(command.id,"LOCAL_JOURNAL_UNAVAILABLE");
+      BridgeSavePending(command.id);
+      return;
+   }
+   // Recheck after taking the exclusive handle: another EA may have completed between FileIsExist and FileOpen.
+   if(FileSize(handle)>0)
+   {
+      if(!BridgeReadReceiptHandle(handle,command.id,bridge_receipt)) BridgeUnknownReceipt(command.id,"LOCAL_JOURNAL_UNREADABLE");
+      bridge_has_receipt=true;
+      FileClose(handle);
+      BridgeSavePending(command.id);
+      return;
+   }
+   BridgeUnknownReceipt(command.id,"EXECUTION_IN_PROGRESS");
+   if(!BridgeWriteReceipt(handle,bridge_receipt) || !BridgeSavePending(command.id))
+   {
+      FileClose(handle);
+      Print("Duplikat: durable journal could not be persisted; no trading request was sent.");
+      return;
+   }
+   long now=BridgeNowMillis();
+   if(!TerminalIdentityValid() || command.expires_at<=now || command.issued_at>now+5000)
+   {
+      bridge_receipt.status="rejected";
+      bridge_receipt.error_code="IDENTITY_OR_COMMAND_EXPIRED";
+   }
+   else
+   {
+      TerminalExecute(command,bridge_receipt);
+   }
+   if(bridge_receipt.command_id!=command.id || (bridge_receipt.status!="filled" && bridge_receipt.status!="rejected" && bridge_receipt.status!="unknown"))
+      BridgeUnknownReceipt(command.id,"INVALID_LOCAL_RESULT");
+   if(!BridgeWriteReceipt(handle,bridge_receipt)) BridgeUnknownReceipt(command.id,"LOCAL_RESULT_NOT_PERSISTED");
+   FileClose(handle);
+}
+
+void BridgePoll()
+{
+   if(bridge_polling || !TerminalIdentityValid()) return;
+   bridge_polling=true;
+   long now=BridgeNowMillis();
+   if(bridge_pending_body!="" && (now<bridge_pending_observed_at || now-bridge_pending_observed_at>25000))
+   {
+      bridge_sequence++;
+      bridge_pending_body="";
+   }
+   if(bridge_pending_body=="")
+   {
+      bridge_pending_observed_at=now;
+      bridge_pending_body=TerminalSnapshotBody(bridge_session,bridge_sequence,now);
+   }
+   if(bridge_pending_body=="")
+   {
+      bridge_polling=false;
+      return;
+   }
+   char body[];
+   int length=StringToCharArray(bridge_pending_body,body,0,WHOLE_ARRAY,CP_UTF8);
+   if(length>0) ArrayResize(body,length-1);
+   char response[];
+   string responseHeaders;
+   string headers="Authorization: Bearer "+bridge_token+"\r\nContent-Type: application/json\r\nAccept: text/plain\r\n";
+   ResetLastError();
+   int status=WebRequest("POST",bridge_base_url+"/api/terminal/v1/exchange",headers,5000,body,response,responseHeaders);
+   if(status!=200)
+   {
+      if(status!=bridge_last_http_status) Print("Duplikat: exchange unavailable (HTTP ",status,"). Check terminal WebRequest allowlist and connection status. No order has been retried.");
+      bridge_last_http_status=status;
+      bridge_polling=false;
+      return;
+   }
+   bridge_last_http_status=200;
+   string text=CharArrayToString(response,0,ArraySize(response),CP_UTF8);
+   StringReplace(text,"\r","");
+   string lines[];
+   string acknowledgement[];
+   if(StringLen(text)>8192 || StringSplit(text,'\n',lines)<2 || StringSplit(lines[0],'|',acknowledgement)!=3 || acknowledgement[0]!="OK" ||
+      !BridgeDigits(acknowledgement[1]) || StringToInteger(acknowledgement[1])!=bridge_sequence)
+   {
+      Print("Duplikat: invalid exchange response; no command executed.");
+      bridge_polling=false;
+      return;
+   }
+   if(bridge_has_receipt && acknowledgement[2]==bridge_receipt.command_id)
+   {
+      bridge_has_receipt=false;
+      FileDelete(bridge_journal_directory+"pending.txt",FILE_COMMON);
+   }
+   bridge_sequence++;
+   bridge_pending_body="";
+   if(lines[1]!="NONE")
+   {
+      BridgeCommand command;
+      if(BridgeParseCommand(lines[1],command)) BridgeRunCommand(command);
+      else Print("Duplikat: command validation failed; no order executed.");
+   }
+   bridge_polling=false;
+}
+
+void BridgeShutdown()
+{
+   bridge_token="";
+   bridge_pending_body="";
+}
+
+#endif

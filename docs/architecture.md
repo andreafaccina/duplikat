@@ -3,6 +3,10 @@
 ## Obiettivo e perimetro MVP
 Configurazione SaaS Laravel 13 / PHP 8.4+, Vue 3, Bootstrap 5, MySQL 8.4 LTS / InnoDB come destinazione di produzione. SQLite per sviluppo e test. Il motore paper offre simulazione e registro; il nuovo connettore cTrader demo aggiunge OAuth, import e copia delle posizioni tramite API ufficiale JSON. Il form manuale crea sempre conti paper: soltanto OAuth può importare conti cTrader demo. L'ambiente live è escluso. Il collaudo con broker deve ancora essere eseguito: l'utente non ha ancora creato app e conti demo.
 
+MT4 e MT5 dispongono ora di EA nativi demo-only con bridge HTTPS account-scoped, senza SDK Python o DLL. Il pairing crea un conto terminal_pending; una prima snapshot demo verificata lo abilita come terminal_demo. Sono supportate reti MT4↔MT5, MT4↔MT4 e MT5↔MT5, separate da cTrader. Entrambi i sorgenti sono stati compilati con MetaEditor esistente, 0 errori e 0 warning; nessun terminale è stato avviato e nessun ordine broker è stato inviato.
+
+Il coordinatore riceve snapshot completi, recenti e con continuità verificata; pianifica aperture market, riduzioni, chiusure e SL/TP. Quantità in micro-lotti; simboli con nome, contract size e precisione compatibili. Comandi committati prima della risposta HTTP, sequenze monotone, UUID, lease e journal locale esclusivo rendono sicuri replay e riavvii senza retry ciechi. Gli unknown richiedono evidenza dal terminale: un magic coincidente non basta per attribuire una posizione. L'identità stabile segue POSITION_IDENTIFIER su MT5 e una lineage dimostrabile del ticket su MT4; in caso di dubbio si sospende la pianificazione.
+
 ## Scelta delle tecnologie
 | Componente | Scelta | Motivazione / alternative |
 |---|---|---|
@@ -32,12 +36,14 @@ flowchart LR
   DB --> Q[Durable database jobs]
   Q --> E[Copy worker: account locks + risk]
   E --> P[Paper adapter — implementato]
-  E -. prossimo incremento .-> G[Authenticated trading gateway]
-  G --> C[cTrader .NET / OAuth / Protobuf]
-  G --> M[Isolated Windows agents / MT4 MT5]
+  W --> C[cTrader PHP worker / OAuth / JSON WSS demo]
+  M[Windows terminals / MT4 MT5 EA demo] --> A[HTTPS bearer ingress / terminal coordinator]
+  A --> DB
+  A --> M
   C --> B[Broker]
   M --> B
-  G --> R[Reconciliation / execution reports]
+  C --> R[Reconciliation / execution reports]
+  A --> R
   R --> DB
 ```
 

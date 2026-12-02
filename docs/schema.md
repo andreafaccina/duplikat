@@ -31,6 +31,12 @@ erDiagram
 | ctrader_symbols | trading_account_id, broker_symbol_id, name, lot_size, min/max/step volume, details_at | account/symbol ID e account/name unique |
 | ctrader_copies | user_id, copy_rule_id, master/follower position ID, volumi iniziali/attuali, status | rule/master position unique |
 | ctrader_commands | UUID comando, connection/copy ID, kind, payload, status, error_code, broker IDs, timestamp | UUID unique; copy/status per riconciliazione |
+| terminal_links | user/account ID, platform/login/server, token_hash, sessione/sequence, lease, ultimo snapshot/risposta | identità broker globale unique; token hash unique e nascosto |
+| terminal_snapshots | link ID, account_state/symbols/positions JSON, continuity_ok, observed_at | uno snapshot autorevole per link |
+| terminal_copies | rule ID, source_position_ref, follower_position_ref, ticket corrente, volumi iniziali/attuali, status | rule/source ref unique |
+| terminal_commands | UUID, link/copy ID, kind, payload, magic, status, volumi, consegna/scadenza | UUID unique, magic delle aperture unique, indici link/status e copy/status |
+
+I token degli EA non sono password broker: vengono mostrati una sola volta e conservati soltanto come SHA-256. Le credenziali autorizzano esclusivamente un'identità piattaforma/login/server. Le snapshot non contengono password. Il server normalizza i numeri prima di confrontare sequence e magic; i prezzi restano stringhe decimali. Il volume iniziale della copia deriva dal volume eseguito nella ricevuta confermata, distinto da eventuali riduzioni manuali già visibili nello snapshot.
 
 La migrazione cTrader aggiunge a trading_accounts il collegamento OAuth, broker_account_id e account_type. L'identità demo del broker è unica tra workspace, per evitare esecuzioni concorrenti sullo stesso conto attraverso utenti diversi. Le quantità cTrader sono centesimi di unità broker, non micro-lotti: il worker converte mediante lot_size con aritmetica intera a precisione arbitraria (brick/math), poi arrotonda allo step. I token richiedono APP_KEY stabile e non sono contenuti nei comandi.
 

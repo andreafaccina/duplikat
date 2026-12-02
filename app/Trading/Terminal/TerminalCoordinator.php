@@ -1,0 +1,250 @@
+<?php
+
+namespace App\Trading\Terminal;
+
+use App\Models\AuditEntry;
+use App\Models\CopyRule;
+use App\Models\TerminalCommand;
+use App\Models\TerminalCopy;
+use App\Models\TerminalLink;
+use App\Models\User;
+use Brick\Math\BigDecimal;
+use Brick\Math\BigInteger;
+use Illuminate\Support\Str;
+
+class TerminalCoordinator
+{
+    /** Caller holds the owner row lock. No broker calls occur inside this transaction. */
+    public function reconcile(int $userId): void
+    {
+        $links = TerminalLink::where('user_id', $userId)->with(['account', 'snapshot'])->get()->keyBy('trading_account_id');
+        TerminalCommand::where('user_id', $userId)->where('status', 'queued')->update(['status' => 'cancelled', 'finished_at' => now()]);
+        TerminalCommand::where('user_id', $userId)->where('status', 'dispatched')->where('expires_at', '<', now())
+            ->update(['status' => 'unknown', 'error_code' => 'receipt_missing']);
+        foreach (TerminalCommand::where('user_id', $userId)->whereIn('status', ['dispatched', 'unknown'])->with('copy.rule')->get() as $command) {
+            $copy = $command->copy;
+            $follower = $links->get($copy->rule->follower_account_id);
+            if (! $this->fresh($follower)) {
+                continue;
+            }
+            $remote = $this->remotePosition($copy, $follower->snapshot->positions);
+            if (! $remote && $this->hasPotentialPosition($copy, $follower->snapshot->positions)) {
+                $command->update(['error_code' => 'ambiguous_position_identity']);
+
+                continue;
+            }
+            if ($command->kind === 'open' && ! $remote && $command->error_code === 'filled_receipt_waiting_snapshot' && ! empty($command->payload['receipt_ticket'])) {
+                $copy->update(['follower_ticket' => $command->payload['receipt_ticket'], 'follower_initial_volume_micros' => $command->payload['receipt_volume_micros'], 'follower_volume_micros' => 0, 'status' => 'closed']);
+                $this->filled($command);
+
+                continue;
+            }
+            if ($command->kind === 'open' && $remote) {
+                $volume = (int) $remote['volume_micros'];
+                if ($volume === $command->requested_volume_micros || ($command->error_code === 'filled_receipt_waiting_snapshot' && $volume <= $command->requested_volume_micros)) {
+                    $initialVolume = $command->error_code === 'filled_receipt_waiting_snapshot' ? ($command->payload['receipt_volume_micros'] ?? $command->requested_volume_micros) : $command->requested_volume_micros;
+                    $copy->update(['follower_ticket' => $remote['ticket'], 'follower_position_ref' => $remote['position_ref'], 'follower_initial_volume_micros' => $initialVolume, 'follower_volume_micros' => $volume, 'status' => 'open']);
+                    $this->filled($command);
+                }
+            } elseif ($command->kind === 'close') {
+                $volume = (int) ($remote['volume_micros'] ?? 0);
+                if ($volume <= $command->before_volume_micros - $command->requested_volume_micros) {
+                    $copy->update(['follower_ticket' => $remote['ticket'] ?? $copy->follower_ticket, 'follower_position_ref' => $remote['position_ref'] ?? $copy->follower_position_ref, 'follower_volume_micros' => $volume, 'status' => $volume ? 'open' : 'closed']);
+                    $this->filled($command);
+                }
+            } elseif ($command->kind === 'amend' && $remote && $this->sameProtection($command->payload, $remote)) {
+                $this->filled($command);
+            }
+        }
+        $paused = User::findOrFail($userId)->copy_paused;
+        foreach (CopyRule::where('user_id', $userId)->whereIn('master_account_id', $links->keys())->whereIn('follower_account_id', $links->keys())->orderBy('id')->get() as $rule) {
+            $master = $links[$rule->master_account_id];
+            $follower = $links[$rule->follower_account_id];
+            if (! $this->fresh($master) || ! $this->fresh($follower) || ! $follower->snapshot->account_state['trade_allowed']) {
+                continue;
+            }
+            $sources = collect($master->snapshot->positions)->keyBy('position_ref');
+            foreach (TerminalCopy::where('copy_rule_id', $rule->id)->whereNotNull('follower_ticket')->whereNotIn('status', ['closed', 'externally_closed'])->get() as $copy) {
+                $this->manage($rule, $copy, $sources->get($copy->source_position_ref), $follower);
+            }
+            foreach ($sources as $ref => $source) {
+                $copy = TerminalCopy::firstOrCreate(['copy_rule_id' => $rule->id, 'source_position_ref' => (string) $ref], [
+                    'user_id' => $userId, 'symbol' => $source['symbol'], 'side' => $source['side'], 'source_initial_volume_micros' => $source['volume_micros'],
+                ])->refresh();
+                if ($copy->status !== 'observing' || $this->pending($copy)) {
+                    continue;
+                }
+                if (TerminalCommand::where('terminal_copy_id', $copy->id)->where('kind', 'open')->where('status', 'rejected')->exists()) {
+                    $copy->update(['status' => 'rejected']);
+
+                    continue;
+                }
+                $reason = $paused ? 'global_pause' : (! $rule->enabled ? 'rule_disabled' : null);
+                if ($master->account->status !== 'active' || $follower->account->status !== 'active') {
+                    $reason = 'account_paused';
+                }
+                if (! in_array($source['symbol'], $rule->symbols, true)) {
+                    $reason = 'symbol_filtered';
+                }
+                if ($source['opened_at'] < max($rule->created_at->getTimestampMs(), now()->subSeconds(30)->getTimestampMs()) || $source['opened_at'] > now()->addSeconds(5)->getTimestampMs()) {
+                    $reason = 'stale_or_preexisting_position';
+                }
+                $sourceSpec = collect($master->snapshot->symbols)->firstWhere('name', $source['symbol']);
+                $targetSpec = collect($follower->snapshot->symbols)->firstWhere('name', $source['symbol']);
+                if (! $sourceSpec || ! $targetSpec || $sourceSpec['digits'] !== $targetSpec['digits'] || ! BigDecimal::of($sourceSpec['contract_size'])->isEqualTo($targetSpec['contract_size'])) {
+                    $reason = 'symbol_specification_mismatch';
+                }
+                if ($reason) {
+                    $this->ignore($copy, $reason);
+
+                    continue;
+                }
+                $volume = BigInteger::of($source['volume_micros'])->multipliedBy($rule->multiplier_bps)->quotient(10000)->toInt();
+                $step = (int) $targetSpec['lot_step_micros'];
+                $volume = intdiv($volume, $step) * $step;
+                if ($volume < $targetSpec['min_lot_micros'] || $volume > $targetSpec['max_lot_micros'] || $volume > $follower->account->max_order_micros) {
+                    $this->ignore($copy, 'volume_limit');
+
+                    continue;
+                }
+                $uncertain = TerminalCommand::where('terminal_link_id', $follower->id)->whereIn('status', ['dispatched', 'unknown'])->exists();
+                $reserved = TerminalCommand::where('terminal_link_id', $follower->id)->where('kind', 'open')->where('status', 'queued')->sum('requested_volume_micros');
+                if ($uncertain || collect($follower->snapshot->positions)->sum('volume_micros') + $reserved + $volume > $follower->account->max_exposure_micros) {
+                    $this->ignore($copy, $uncertain ? 'uncertain_execution' : 'max_exposure_exceeded');
+
+                    continue;
+                }
+                $copy->update(['source_initial_volume_micros' => $source['volume_micros']]);
+                $this->queue($copy, $follower, 'open', $volume, ['symbol' => $source['symbol'], 'side' => $source['side'], 'ticket' => '0', 'stop_loss' => $source['stop_loss'], 'take_profit' => $source['take_profit'], 'magic' => 0]);
+            }
+        }
+    }
+
+    private function manage(CopyRule $rule, TerminalCopy $copy, ?array $source, TerminalLink $follower): void
+    {
+        $remote = $this->remotePosition($copy, $follower->snapshot->positions);
+        if (! $remote && $this->hasPotentialPosition($copy, $follower->snapshot->positions)) {
+            $copy->update(['status' => 'needs_review']);
+
+            return;
+        }
+        $desired = 0;
+        if ($remote) {
+            $spec = collect($follower->snapshot->symbols)->firstWhere('name', $copy->symbol);
+            if (! $spec) {
+                return;
+            }
+            $desired = $source ? BigInteger::of($copy->follower_initial_volume_micros)->multipliedBy($source['volume_micros'])->quotient($copy->source_initial_volume_micros)->toInt() : 0;
+            $step = (int) $spec['lot_step_micros'];
+            $minimum = (int) $spec['min_lot_micros'];
+            $desired = intdiv($desired, $step) * $step;
+            if ($desired > 0 && $desired < $remote['volume_micros'] && $minimum > $remote['volume_micros'] - $desired) {
+                $desired = max(0, intdiv($remote['volume_micros'] - $minimum, $step) * $step);
+            }
+            if ($desired < $minimum) {
+                $desired = 0;
+            }
+            if ($desired < $remote['volume_micros']) {
+                TerminalCommand::where('terminal_copy_id', $copy->id)->where('kind', 'amend')->whereIn('status', ['dispatched', 'unknown'])
+                    ->update(['status' => 'superseded', 'finished_at' => now(), 'error_code' => 'volume_reduction_has_priority']);
+            }
+        }
+        if (! $source || ! $remote) {
+            TerminalCommand::where('terminal_copy_id', $copy->id)->where('kind', 'amend')->whereIn('status', ['dispatched', 'unknown'])
+                ->update(['status' => 'superseded', 'finished_at' => now(), 'error_code' => 'position_closed_or_closing']);
+        }
+        if ($this->pending($copy)) {
+            return;
+        }
+        if (! $remote) {
+            $copy->update(['status' => $source ? 'externally_closed' : 'closed', 'follower_volume_micros' => 0]);
+
+            return;
+        }
+        $copy->update(['follower_ticket' => $remote['ticket'], 'follower_position_ref' => $remote['position_ref'], 'follower_volume_micros' => $remote['volume_micros']]);
+        if ($source && $source['volume_micros'] > $copy->source_initial_volume_micros && $copy->status !== 'source_increased') {
+            $copy->update(['status' => 'source_increased']);
+            AuditEntry::create(['user_id' => $copy->user_id, 'action' => 'terminal.source_increased', 'context' => ['copy_id' => $copy->id, 'reason' => 'increment_not_copied']]);
+        }
+        $base = ['symbol' => $copy->symbol, 'side' => $copy->side, 'ticket' => $remote['ticket'], 'magic' => $remote['magic'],
+            'stop_loss' => $source['stop_loss'] ?? $remote['stop_loss'], 'take_profit' => $source['take_profit'] ?? $remote['take_profit']];
+        if ($desired < $remote['volume_micros']) {
+            $this->queue($copy, $follower, 'close', $remote['volume_micros'] - $desired, $base);
+        } elseif ($source && ! $this->sameProtection($source, $remote)) {
+            $this->queue($copy, $follower, 'amend', 0, $base);
+        }
+    }
+
+    private function queue(TerminalCopy $copy, TerminalLink $link, string $kind, int $volume, array $payload): void
+    {
+        $prior = TerminalCommand::where('terminal_copy_id', $copy->id)->where('kind', $kind)->where('status', '!=', 'cancelled')->latest('id')->first();
+        if ($prior?->status === 'rejected' && $prior->payload === $payload && $prior->requested_volume_micros === $volume) {
+            return;
+        }
+        $command = TerminalCommand::create([
+            'user_id' => $copy->user_id, 'terminal_link_id' => $link->id, 'terminal_copy_id' => $copy->id,
+            'command_id' => (string) Str::uuid(), 'kind' => $kind, 'payload' => $payload, 'status' => 'queued',
+            'requested_volume_micros' => $volume, 'before_volume_micros' => $copy->follower_volume_micros,
+        ]);
+        if ($kind === 'open') {
+            abort_if($command->id > 1147483647, 503, 'Spazio identificativi EA esaurito.');
+            $magic = 1000000000 + $command->id;
+            $command->update(['magic' => $magic, 'payload' => [...$payload, 'magic' => $magic]]);
+        }
+    }
+
+    private function remotePosition(TerminalCopy $copy, array $positions): ?array
+    {
+        $open = TerminalCommand::where('terminal_copy_id', $copy->id)->where('kind', 'open')->whereIn('status', ['dispatched', 'unknown', 'filled'])->orderBy('id')->first();
+        if (! $open) {
+            return null;
+        }
+        $matches = array_values(array_filter($positions, function (array $p) use ($open, $copy): bool {
+            if ($p['magic'] !== $open->magic || $p['symbol'] !== $copy->symbol || $p['side'] !== $copy->side) {
+                return false;
+            }
+            if ($copy->follower_position_ref) {
+                return $p['position_ref'] === $copy->follower_position_ref;
+            }
+            $receiptTicket = $open->error_code === 'filled_receipt_waiting_snapshot' ? ($open->payload['receipt_ticket'] ?? null) : null;
+
+            return str_starts_with((string) ($p['comment'] ?? ''), 'DK:'.substr($open->command_id, 0, 24)) || ($receiptTicket && $p['ticket'] === $receiptTicket);
+        }));
+
+        return count($matches) === 1 ? $matches[0] : null;
+    }
+
+    private function sameProtection(array $source, array $target): bool
+    {
+        return BigDecimal::of($source['stop_loss'])->isEqualTo($target['stop_loss']) && BigDecimal::of($source['take_profit'])->isEqualTo($target['take_profit']);
+    }
+
+    private function hasPotentialPosition(TerminalCopy $copy, array $positions): bool
+    {
+        $open = TerminalCommand::where('terminal_copy_id', $copy->id)->where('kind', 'open')->whereIn('status', ['dispatched', 'unknown', 'filled'])->orderBy('id')->first();
+
+        return $open && collect($positions)->contains(fn (array $p): bool => $p['magic'] === $open->magic && $p['symbol'] === $copy->symbol && $p['side'] === $copy->side);
+    }
+
+    private function pending(TerminalCopy $copy): bool
+    {
+        return TerminalCommand::where('terminal_copy_id', $copy->id)->whereIn('status', ['queued', 'dispatched', 'unknown'])->exists();
+    }
+
+    private function fresh(?TerminalLink $link): bool
+    {
+        return $link && $link->status === 'online' && $link->account->mode === 'terminal_demo' && $link->last_seen_at?->gt(now()->subSeconds(15))
+            && $link->snapshot && $link->snapshot->continuity_ok && $link->snapshot->observed_at->gt(now()->subSeconds(30)) && $link->snapshot->account_state['connected'];
+    }
+
+    private function filled(TerminalCommand $command): void
+    {
+        $command->update(['status' => 'filled', 'finished_at' => now(), 'error_code' => null]);
+    }
+
+    private function ignore(TerminalCopy $copy, string $reason): void
+    {
+        $copy->update(['status' => 'ignored']);
+        AuditEntry::create(['user_id' => $copy->user_id, 'action' => 'terminal.copy_ignored', 'context' => ['copy_id' => $copy->id, 'reason' => $reason]]);
+    }
+}

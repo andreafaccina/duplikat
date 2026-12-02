@@ -2,6 +2,7 @@
 
 use App\Http\Controllers\AuthController;
 use App\Http\Controllers\CTraderController;
+use App\Http\Controllers\TerminalController;
 use App\Http\Controllers\TradingController;
 use Illuminate\Support\Facades\Route;
 
@@ -14,6 +15,12 @@ Route::prefix('api/v1')->group(function () {
     Route::post('/register', [AuthController::class, 'register'])->middleware('throttle:registration');
     Route::post('/login', [AuthController::class, 'login'])->middleware('throttle:login');
     Route::middleware(['auth', 'throttle:trading-api'])->group(function () {
+        Route::get('/terminals', [TerminalController::class, 'index']);
+        Route::post('/terminals', [TerminalController::class, 'store']);
+        Route::post('/terminals/{id}/rotate', [TerminalController::class, 'rotate'])->whereNumber('id');
+        Route::delete('/terminals/{id}', [TerminalController::class, 'destroy'])->whereNumber('id');
+        Route::post('/terminal-commands/{id}/retry', [TerminalController::class, 'retry'])->whereNumber('id');
+        Route::get('/terminals/download/{platform}', [TerminalController::class, 'download'])->whereIn('platform', ['mt4', 'mt5', 'common']);
         Route::get('/ctrader/status', [CTraderController::class, 'status'])->name('ctrader.status');
         Route::get('/ctrader/connect', [CTraderController::class, 'redirect'])->name('ctrader.connect');
         Route::get('/ctrader/callback', [CTraderController::class, 'callback'])->name('ctrader.callback');

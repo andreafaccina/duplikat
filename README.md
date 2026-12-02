@@ -6,7 +6,7 @@ Il cockpit riprende l'organizzazione funzionale di trade-copier.com: conti, mast
 
 ## Stato reale del prodotto
 
-**Motore paper eseguibile end-to-end. Connettore cTrader demo implementato e testato con risposte broker controllate, da collaudare con app e conti autorizzati. Non è un copier live pronto al lancio commerciale.**
+**Motore paper eseguibile end-to-end. Connettori demo cTrader, MT4 e MT5 implementati, da collaudare operativamente sui broker. Gli EA MT4/MT5 sono stati compilati con i MetaEditor installati, senza aprire terminali o inviare ordini. Non è un copier live pronto al lancio commerciale.**
 
 - Registrazione/login con sessione, CSRF, password hash e rate limit.
 - Conti paper con piattaforma prevista MT4, MT5, cTrader o generica.
@@ -15,7 +15,41 @@ Il cockpit riprende l'organizzazione funzionale di trade-copier.com: conti, mast
 - Ledger delle esecuzioni e audit delle configurazioni con isolamento per proprietario.
 - Migrazioni, Docker Compose Linux, CI SQLite/MySQL e test backend/browser.
 
-**Non implementato:** ambiente live, EA MT4/MT5, copia degli ordini pendenti, netting, incrementi di volume sulla stessa posizione master, mapping manuale di nomi simbolo differenti, rischio monetario, billing, MFA, reset password e verifica email. Il form manuale crea sempre un conto paper; i conti cTrader demo si importano tramite OAuth. Il piano gratuito da 60 trade/mese è ancora un requisito della roadmap, non un limite commerciale applicato dal connettore.
+**Non implementato:** ambiente live, copia degli ordini pendenti, netting, incrementi di volume sulla stessa posizione master, copia incrociata cTrader↔MetaTrader, mapping manuale di nomi simbolo differenti, rischio monetario, billing, MFA, reset password e verifica email. Il form manuale crea conti paper; cTrader si importa tramite OAuth, MT4/MT5 si collegano dalla pagina terminali. Il piano gratuito da 60 trade/mese è ancora un requisito della roadmap, non un limite commerciale applicato dal connettore.
+
+## Collegare MT4 e MT5 demo
+
+Sono disponibili EA nativi con include comune, senza Python, DLL o password broker inviate al sito. Le password di trading restano nei terminali. Il bridge supporta **MT4↔MT4, MT5↔MT5 e MT4↔MT5** su conti demo; MT5 richiede modalità hedged. I conti cTrader rimangono in una rete di copia separata.
+
+1. Eseguire `php artisan migrate` e avviare il sito Laravel. In **MT4 / MT5 demo** aggiungere un collegamento per ciascun conto, specificando piattaforma, login, nome esatto del server e limiti di volume.
+2. Copiare il token EA mostrato una sola volta. È una credenziale applicativa limitata a quel collegamento; il server ne conserva soltanto l'hash. Se perso, rigenerarlo dalla stessa pagina. Non serve inserire la password broker nel sito.
+3. Scaricare sorgente EA e include comune dalla pagina. Conservare questa struttura nella cartella dati del rispettivo terminale:
+
+```text
+MQL4/Experts/Duplikat/
+  common/DuplikatBridge.mqh
+  mt4/DuplikatMT4.mq4
+MQL5/Experts/Duplikat/
+  common/DuplikatBridge.mqh
+  mt5/DuplikatMT5.mq5
+```
+
+4. Compilare il sorgente in MetaEditor. Sul workspace attuale entrambi compilano con **0 errori e 0 warning**; log e binari locali si trovano in `.codex/terminal-build/mt4/` e `.codex/terminal-build/mt5/`. La verifica riguarda i sorgenti compilati, non una sessione broker.
+5. In ciascun terminale autorizzare l'URL HTTPS del servizio nella lista WebRequest delle opzioni Expert Advisor. Applicare l'EA a **un solo grafico per conto**, impostare AgentToken e URL (`ServiceUrl` su MT4, `DuplikatUrl` su MT5), abilitare i permessi di trading automatico. Gli EA verificano comunque conto demo e identità prima di ogni operazione. `AllowLocalHttp=false` resta il default; l'eccezione opzionale permette HTTP soltanto su loopback per sviluppo locale.
+6. Attendere il primo snapshot: il conto passa da `terminal_pending` a `terminal_demo`. Creare una regola tra i conti verificati, con EURUSD o GBPUSD disponibili con identico contract size e precisione prezzo. Aprire poi una **nuova posizione market sul master** e confrontare apertura, SL/TP, chiusure parziali e completa sul follower e nella pagina Duplikat.
+
+Gli EA usano OnTimer ogni due secondi e richiedono terminali sempre in esecuzione (PC/VPS); non serve un worker PHP separato per questi due connettori. Il server pianifica i comandi quando riceve snapshot completi e recenti da entrambi i conti. Quelli offline, con clock non sincronizzato, snapshot scaduto o continuità non verificabile non autorizzano nuove azioni. La pausa applicativa blocca nuove aperture e lascia consentite le riduzioni/chiusure.
+
+Affidabilità e limiti:
+- Comandi registrati prima della consegna; UUID, sequenze e journal locale persistente impediscono il reinvio automatico dopo timeout o riavvio. I comandi consegnati scadono dopo 10 secondi, e un lease di 15 secondi impedisce due EA concorrenti. Comandi già consegnati possono essere in corso quando si revoca un token.
+- Un esito incerto resta `unknown`; la riconciliazione usa identità della posizione, magic e commento UUID, oppure ricevuta nativa confermata. Un magic coincidente appartenente a un altro EA non basta. Non vengono ritentate automaticamente aperture dall'esito incerto.
+- Le ricevute restano nel journal finché il server non le conferma. Non cancellare i file Duplikat in FILE_COMMON o azzerare il book per forzare un nuovo tentativo: prima verificare posizioni e storico del broker.
+- Su MT4 le chiusure parziali possono sostituire il ticket. Il book accetta solo una lineage esplicita, ad esempio un commento broker `from #...`; senza prova pone `continuity_ok=false` e sospende la pianificazione. Anche una chiusura/apertura rapidissima con dati simili può richiedere verifica manuale. Su MT5 viene usato POSITION_IDENTIFIER stabile, distinto dal ticket corrente.
+- Quantità in micro-lotti, arrotondate per difetto allo step del follower. Se una riduzione lascerebbe un residuo sotto il minimo broker, il motore chiude il residuo; se la quantità da chiudere è inferiore al minimo, può ridurre di più per ottenere un volume valido. Non si tratta di sizing per perdita monetaria.
+- Posizioni preesistenti alla regola, aperture obsolete oltre 30 secondi e incrementi del volume master non vengono replicati. Pending, netting, nomi simbolo diversi e strumenti con specifiche incompatibili restano esclusi.
+- Token revocati/rigenerati interrompono nuovi invii; non chiudono automaticamente posizioni già aperte. Gli errori noti close/amend possono essere rivalutati dalla UI; gli unknown richiedono prima riconciliazione.
+
+**Collaudo operativo ancora da eseguire:** non sono stati avviati terminali né modificati i conti installati su questa macchina. I test backend/browser usano snapshot e ricevute controllati; la compilazione reale dei due EA è riuscita. Prima di considerare il collegamento operativo verificare la copia completa tra due conti demo e il recupero dopo interruzione di rete/terminale. Non è dichiarata una capacità di milioni di conti attivi: polling, scritture e fanout richiedono misure di carico e ulteriori ottimizzazioni.
 
 ## Collegare cTrader demo
 

@@ -13,6 +13,9 @@ Duplikat riprende il modello mentale account → master/follower → impostazion
 | Registro | Esiti pending/simulated/rejected, motivi e paginazione cursor |
 | Audit | Configurazioni ed eventi accettati, paginazione cursor |
 | cTrader demo | Stato configurazione server, OAuth, import demo, heartbeat, copie broker, comandi e rivalutazione dei soli close/amend rifiutati |
+| MT4 / MT5 demo | Pairing, token monouso, sorgenti EA/include, snapshot recenti, copie, comandi, revoca/rotazione e rivalutazione dei rifiuti noti |
+
+I token EA esistono soltanto nello stato in memoria del drawer e vengono cancellati alla chiusura, navigazione o logout: non usano localStorage/sessionStorage. Le regole MT4/MT5 possono collegare due terminal_demo anche su piattaforme diverse; terminal_pending resta escluso finché non arriva uno snapshot valido. L'operatore installa un EA per conto sui propri terminali, che devono rimanere attivi. Il simulatore del cockpit resta esclusivamente paper.
 
 Frontend Vue 3 same-origin montato su Blade. `resources/js/api.js` centralizza JSON, cookie, CSRF ed errori. `App.vue` contiene viste e stato dell'MVP; separare componenti e introdurre router/Pinia quando compaiono pagine condivisibili e più flussi, non prima. Bootstrap 5 come base; CSS per layout e tema. Nessun CDN o font remoto necessario. Polling overview ogni 7 secondi quando la scheda è visibile e il drawer chiuso; sostituire con Reverb/SSE aggregato dopo misure sui carichi.
 

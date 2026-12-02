@@ -7,6 +7,7 @@ use App\Models\CopyExecution;
 use App\Models\CopyRule;
 use App\Models\CTraderSymbol;
 use App\Models\PaperPosition;
+use App\Models\TerminalLink;
 use App\Models\TradeEvent;
 use App\Models\TradingAccount;
 use App\Models\User;
@@ -133,7 +134,9 @@ class TradingController extends Controller
 
         return $this->mutate($r, function () use ($r, $id, $data) {
             $rule = CopyRule::where('user_id', $r->user()->id)->findOrFail($id);
-            $this->validateCopyEnvironment(TradingAccount::findOrFail($rule->master_account_id), TradingAccount::findOrFail($rule->follower_account_id), $data['symbols'] ?? $rule->symbols);
+            if (($data['enabled'] ?? null) !== false || isset($data['symbols']) || isset($data['multiplier_bps'])) {
+                $this->validateCopyEnvironment(TradingAccount::findOrFail($rule->master_account_id), TradingAccount::findOrFail($rule->follower_account_id), $data['symbols'] ?? $rule->symbols);
+            }
             $rule->update($data);
             $this->audit($r, 'rule.updated', ['rule_id' => $id, 'changes' => $data]);
 
@@ -201,6 +204,21 @@ class TradingController extends Controller
     private function validateCopyEnvironment(TradingAccount $master, TradingAccount $follower, array $symbols): void
     {
         if ($master->mode === 'paper' && $follower->mode === 'paper') {
+            return;
+        }
+        if ($master->mode === 'terminal_demo' && $follower->mode === 'terminal_demo') {
+            foreach ([$master, $follower] as $account) {
+                $link = TerminalLink::where('trading_account_id', $account->id)->with('snapshot')->first();
+                if (! $link || $link->status === 'revoked' || ! $link->snapshot) {
+                    $this->invalid('Collegare prima i due EA demo.');
+                }
+                foreach ($symbols as $symbol) {
+                    if (! collect($link->snapshot->symbols)->contains('name', $symbol)) {
+                        $this->invalid('Simbolo non disponibile su entrambi i terminali.');
+                    }
+                }
+            }
+
             return;
         }
         if ($master->mode !== 'ctrader_demo' || $follower->mode !== 'ctrader_demo' || ! $master->ctrader_connection_id || $master->ctrader_connection_id !== $follower->ctrader_connection_id) {

@@ -1,10 +1,10 @@
 # Roadmap funzionale
 
-Questa lista descrive funzioni da implementare. Il prodotto attuale resta un MVP paper; pagamenti e abbonamenti non sono ancora operativi.
+Questa lista descrive lo stato e le evoluzioni previste. Sono implementati il motore paper e i connettori demo cTrader/MT4/MT5, con collaudo operativo broker ancora necessario. Pagamenti, abbonamenti e ambiente live non sono operativi.
 
 | Priorità | Funzione | Perimetro |
 |---|---|---|
-| Essenziale | Connettori broker | cTrader, MT5 e MT4; distinzione demo/live, stato connessioni e riconnessione |
+| Essenziale | Connettori broker | cTrader/MT5/MT4 implementati per demo; restano collaudo operativo, ambiente live e copia incrociata cTrader↔MetaTrader |
 | Essenziale | Riconciliazione | Allineamento del ledger con ordini e posizioni broker, recupero eventi e risoluzione degli esiti incerti prima dei retry |
 | Essenziale | Gestione ordini | SL/TP, modifiche, chiusure parziali, ordini pendenti, esecuzioni parziali, netting e hedging |
 | Essenziale | Mapping simboli | Nomi e suffissi broker, dimensioni del contratto, volumi minimi e arrotondamenti |
