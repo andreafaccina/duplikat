@@ -15,6 +15,17 @@ class DemoClient implements DemoClientContract
     /** @var list<int> */
     private const HISTORY_REQUESTS = [2133, 2137, 2143, 2145, 2175, 2179, 2181, 2183, 2185];
 
+    /** @var list<int> */
+    private const CHANGE_EVENTS = [2107, 2126, 2147, 2148, 2164];
+
+    /** @var list<array<string, mixed>> */
+    private array $pendingEvents = [];
+
+    private int $pendingEventBytes = 0;
+
+    /** @var array<string, string> Account ID => access token fingerprint. */
+    private array $authenticatedAccounts = [];
+
     private bool $connected = false;
 
     private bool $requestInProgress = false;
@@ -50,6 +61,9 @@ class DemoClient implements DemoClientContract
         try {
             $this->socket->connect();
             $this->connected = true;
+            $this->pendingEvents = [];
+            $this->pendingEventBytes = 0;
+            $this->authenticatedAccounts = [];
             $this->lastSentAt = null;
             $this->lastHistoryAt = null;
             $this->lastHeartbeatAt = $this->now();
@@ -79,6 +93,12 @@ class DemoClient implements DemoClientContract
         if ($this->requestInProgress) {
             throw new ProtocolException('REQUEST_ALREADY_RUNNING');
         }
+        $authenticationKey = $type === 2102 && $expectedType === 2103 && isset($payload['ctidTraderAccountId'], $payload['accessToken'])
+            ? (string) $payload['ctidTraderAccountId'] : null;
+        $tokenFingerprint = $authenticationKey !== null ? hash('sha256', (string) $payload['accessToken']) : null;
+        if ($authenticationKey !== null && ($this->authenticatedAccounts[$authenticationKey] ?? null) === $tokenFingerprint) {
+            return ['ctidTraderAccountId' => $payload['ctidTraderAccountId']];
+        }
 
         $messageId ??= (string) Str::uuid();
         $mutation = in_array($type, self::MUTATIONS, true);
@@ -103,6 +123,11 @@ class DemoClient implements DemoClientContract
                 if (! is_array($response)) {
                     throw new ProtocolException('INVALID_MESSAGE');
                 }
+                $correlated = $this->correlates($message, $messageId, $payload, $acceptedOrderId);
+                if (in_array($messageType, self::CHANGE_EVENTS, true)
+                    && ($messageType !== 2126 || ! $correlated || $expectedType !== 2126)) {
+                    $this->rememberEvent($message);
+                }
                 if ($messageType === 2148) {
                     throw new ProtocolException('SERVER_DISCONNECTED');
                 }
@@ -113,7 +138,6 @@ class DemoClient implements DemoClientContract
                     throw new ProtocolException($messageType === 2147 ? 'TOKEN_INVALIDATED' : 'ACCOUNT_DISCONNECTED');
                 }
 
-                $correlated = $this->correlates($message, $messageId, $payload, $acceptedOrderId);
                 if (in_array($messageType, [50, 2142], true) && ($correlated || empty($message['clientMsgId']))) {
                     if ($partiallyFilled || ($mutation && ! $correlated)) {
                         throw new AmbiguousResult($messageId);
@@ -167,6 +191,14 @@ class DemoClient implements DemoClientContract
                     }
                 }
 
+                if ($authenticationKey !== null && isset($response['ctidTraderAccountId'])
+                    && (string) $response['ctidTraderAccountId'] === $authenticationKey) {
+                    $this->authenticatedAccounts[$authenticationKey] = $tokenFingerprint;
+                }
+                if ($type === 2162 && isset($payload['ctidTraderAccountId'])) {
+                    unset($this->authenticatedAccounts[(string) $payload['ctidTraderAccountId']]);
+                }
+
                 return $response;
             }
 
@@ -180,7 +212,7 @@ class DemoClient implements DemoClientContract
 
             throw $exception;
         } catch (ProtocolException $exception) {
-            if (in_array($exception->errorCode, ['INVALID_MESSAGE', 'CONNECTION_CLOSED', 'SERVER_DISCONNECTED', 'ACCOUNT_DISCONNECTED', 'TOKEN_INVALIDATED'], true)) {
+            if (in_array($exception->errorCode, ['INVALID_MESSAGE', 'CONNECTION_CLOSED', 'SERVER_DISCONNECTED', 'ACCOUNT_DISCONNECTED', 'TOKEN_INVALIDATED', 'EVENT_BUFFER_OVERFLOW'], true)) {
                 $this->close();
 
                 if ($mutation) {
@@ -211,8 +243,8 @@ class DemoClient implements DemoClientContract
                 if ($message === null) {
                     break;
                 }
-                if (in_array((int) ($message['payloadType'] ?? 0), [2147, 2148, 2164], true)) {
-                    throw new ProtocolException('SERVER_DISCONNECTED');
+                if (in_array((int) ($message['payloadType'] ?? 0), self::CHANGE_EVENTS, true)) {
+                    $this->rememberEvent($message);
                 }
             }
         } catch (Throwable) {
@@ -222,10 +254,86 @@ class DemoClient implements DemoClientContract
         }
     }
 
+    /** @return list<array<string, mixed>> */
+    public function waitForEvents(float $timeoutSeconds): array
+    {
+        if ($this->pendingEvents !== []) {
+            return $this->takeEvents();
+        }
+        if (! $this->connected) {
+            throw new ProtocolException('NOT_CONNECTED');
+        }
+        if ($this->requestInProgress) {
+            throw new ProtocolException('REQUEST_ALREADY_RUNNING');
+        }
+
+        $deadline = $this->now() + max(0.0, min(30.0, $timeoutSeconds));
+        try {
+            while ($this->now() < $deadline) {
+                $this->heartbeatIfDue();
+                $message = $this->socket->receive(min(1.0, max(0.001, $deadline - $this->now())));
+                if ($message !== null && in_array((int) ($message['payloadType'] ?? 0), self::CHANGE_EVENTS, true)) {
+                    $this->rememberEvent($message);
+                    $this->drain();
+
+                    return $this->takeEvents();
+                }
+            }
+        } catch (ProtocolException $exception) {
+            $this->close();
+
+            throw $exception;
+        } catch (Throwable) {
+            $this->close();
+
+            throw new ProtocolException('CONNECTION_LOST');
+        }
+
+        return [];
+    }
+
     public function close(): void
     {
         $this->connected = false;
+        $this->authenticatedAccounts = [];
         $this->socket->close();
+    }
+
+    /** @param array<string, mixed> $message */
+    private function rememberEvent(array $message): void
+    {
+        $type = (int) $message['payloadType'];
+        $payload = $message['payload'] ?? [];
+        if ($type === 2148) {
+            $this->authenticatedAccounts = [];
+        } elseif ($type === 2147) {
+            $accountIds = $payload['ctidTraderAccountIds'] ?? [];
+            if ($accountIds === []) {
+                $this->authenticatedAccounts = [];
+            }
+            foreach ($accountIds as $accountId) {
+                unset($this->authenticatedAccounts[(string) $accountId]);
+            }
+        } elseif ($type === 2164 && isset($payload['ctidTraderAccountId'])) {
+            unset($this->authenticatedAccounts[(string) $payload['ctidTraderAccountId']]);
+        }
+
+        $bytes = strlen(json_encode($message, JSON_THROW_ON_ERROR));
+        if (count($this->pendingEvents) >= 1024 || $this->pendingEventBytes + $bytes > 8 * 1024 * 1024) {
+            throw new ProtocolException('EVENT_BUFFER_OVERFLOW');
+        }
+        $this->pendingEvents[] = $message;
+        $this->pendingEventBytes += $bytes;
+    }
+
+    /** @return list<array<string, mixed>> */
+    private function takeEvents(): array
+    {
+        $events = $this->pendingEvents;
+        $this->pendingEvents = [];
+        $this->pendingEventBytes = 0;
+
+        return $events;
     }
 
     /** @param array<string, mixed> $payload */

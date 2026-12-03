@@ -7,6 +7,8 @@
 input string ServiceUrl="https://your-duplikat.example";
 input string AgentToken="";
 input bool AllowLocalHttp=false;
+input bool UseLocalRelay=false;
+input string LocalRelayUrl="http://127.0.0.1:8091";
 input int MaximumSlippagePoints=20;
 
 int mt4_expected_login=0;
@@ -17,6 +19,7 @@ long mt4_known_volume[];
 bool mt4_continuity=true;
 string mt4_book_path="";
 bool mt4_book_valid=true;
+string mt4_saved_book_signature="";
 
 bool TerminalIdentityValid()
 {
@@ -41,7 +44,8 @@ int OnInit()
    if(!BridgeInitialize(ServiceUrl,AgentToken,AllowLocalHttp,"mt4-"+IntegerToString(mt4_expected_login)+"-"+mt4_expected_server)) return INIT_FAILED;
    mt4_book_path=bridge_journal_directory+"mt4-lineage.csv";
    Mt4LoadBook();
-   if(!EventSetTimer(2)) return INIT_FAILED;
+   if(UseLocalRelay && !BridgeEnableLocalRelay(LocalRelayUrl,true)) return INIT_FAILED;
+   if(UseLocalRelay ? !EventSetMillisecondTimer(50) : !EventSetTimer(2)) return INIT_FAILED;
    return INIT_SUCCEEDED;
 }
 
@@ -99,6 +103,9 @@ void Mt4LoadBook()
 bool Mt4SaveBook()
 {
    if(!mt4_book_valid) return false;
+   string signature="book:";
+   for(int index=0;index<ArraySize(mt4_known_ticket);index++) signature+=mt4_known_ticket[index]+":"+mt4_known_reference[index]+":"+IntegerToString(mt4_known_volume[index])+";";
+   if(signature==mt4_saved_book_signature) return true;
    string temporary=mt4_book_path+".next";
    int handle=FileOpen(temporary,FILE_WRITE|FILE_CSV|FILE_ANSI|FILE_COMMON,'|');
    if(handle==INVALID_HANDLE) return false;
@@ -112,6 +119,7 @@ bool Mt4SaveBook()
    if(handle==INVALID_HANDLE) return false;
    saved=FileWriteString(handle,"1\r\n")>0;
    FileFlush(handle); FileClose(handle);
+   if(saved) mt4_saved_book_signature=signature;
    return saved;
 }
 

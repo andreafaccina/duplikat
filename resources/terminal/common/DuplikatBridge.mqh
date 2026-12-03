@@ -37,10 +37,37 @@ BridgeReceipt bridge_receipt;
 bool bridge_has_receipt=false;
 bool bridge_polling=false;
 int bridge_last_http_status=0;
+bool bridge_local_relay=false;
+string bridge_relay_url="http://127.0.0.1:8091";
+bool bridge_detect_each_poll=true;
+bool bridge_snapshot_dirty=true;
+string bridge_pending_fingerprint="";
+string bridge_last_fingerprint="";
+ulong bridge_last_upload_micros=0;
 
 long BridgeNowMillis()
 {
    return (long)TimeGMT()*1000;
+}
+
+void BridgeMarkDirty()
+{
+   bridge_snapshot_dirty=true;
+}
+
+bool BridgeEnableLocalRelay(string relayUrl,const bool detectEachPoll)
+{
+   while(StringLen(relayUrl)>0 && StringSubstr(relayUrl,StringLen(relayUrl)-1)=="/") relayUrl=StringSubstr(relayUrl,0,StringLen(relayUrl)-1);
+   if(StringFind(relayUrl,"http://")!=0 || !BridgeAllowedUrl(relayUrl,true))
+   {
+      Print("Duplikat: local relay requires an HTTP loopback origin.");
+      return false;
+   }
+   bridge_local_relay=true;
+   bridge_relay_url=relayUrl;
+   bridge_detect_each_poll=detectEachPoll;
+   bridge_snapshot_dirty=true;
+   return true;
 }
 
 string BridgeJsonString(const string value)
@@ -156,6 +183,7 @@ void BridgeUnknownReceipt(const string commandId,const string errorCode)
    bridge_receipt.volume_micros=-1;
    bridge_receipt.error_code=errorCode;
    bridge_has_receipt=true;
+   BridgeMarkDirty();
 }
 
 bool BridgeWriteReceipt(const int handle,const BridgeReceipt &receipt)
@@ -214,6 +242,11 @@ bool BridgeInitialize(string baseUrl,const string token,const bool allowLocalHtt
    bridge_session=StringFormat("s%08x%08x%08x%08x",GetTickCount(),(uint)GetMicrosecondCount(),(uint)TimeLocal(),(uint)MathRand());
    bridge_sequence=1;
    bridge_pending_body="";
+   bridge_local_relay=false;
+   bridge_snapshot_dirty=true;
+   bridge_pending_fingerprint="";
+   bridge_last_fingerprint="";
+   bridge_last_upload_micros=0;
    bridge_has_receipt=false;
    int handle=FileOpen(bridge_journal_directory+"pending.txt",FILE_READ|FILE_TXT|FILE_ANSI|FILE_COMMON);
    if(handle!=INVALID_HANDLE)
@@ -263,6 +296,7 @@ void BridgeRunCommand(const BridgeCommand &command)
    {
       if(!BridgeReadReceipt(command.id,bridge_receipt)) BridgeUnknownReceipt(command.id,"LOCAL_JOURNAL_LOCKED");
       bridge_has_receipt=true;
+      BridgeMarkDirty();
       BridgeSavePending(command.id);
       return;
    }
@@ -279,6 +313,7 @@ void BridgeRunCommand(const BridgeCommand &command)
    {
       if(!BridgeReadReceiptHandle(handle,command.id,bridge_receipt)) BridgeUnknownReceipt(command.id,"LOCAL_JOURNAL_UNREADABLE");
       bridge_has_receipt=true;
+      BridgeMarkDirty();
       FileClose(handle);
       BridgeSavePending(command.id);
       return;
@@ -304,6 +339,7 @@ void BridgeRunCommand(const BridgeCommand &command)
       BridgeUnknownReceipt(command.id,"INVALID_LOCAL_RESULT");
    if(!BridgeWriteReceipt(handle,bridge_receipt)) BridgeUnknownReceipt(command.id,"LOCAL_RESULT_NOT_PERSISTED");
    FileClose(handle);
+   BridgeMarkDirty();
 }
 
 void BridgePoll()
@@ -318,22 +354,44 @@ void BridgePoll()
    }
    if(bridge_pending_body=="")
    {
-      bridge_pending_observed_at=now;
-      bridge_pending_body=TerminalSnapshotBody(bridge_session,bridge_sequence,now);
+      ulong micros=GetMicrosecondCount();
+      bool heartbeat=bridge_last_upload_micros==0 || micros-bridge_last_upload_micros>=1000000;
+      if(!bridge_local_relay || bridge_detect_each_poll || bridge_snapshot_dirty || heartbeat)
+      {
+         string candidate=TerminalSnapshotBody(bridge_session,bridge_sequence,now);
+         int boundary=StringFind(candidate,",\"account\":");
+         string fingerprint=boundary>=0 ? StringSubstr(candidate,boundary) : candidate;
+         if(candidate!="" && (!bridge_local_relay || bridge_snapshot_dirty || heartbeat || fingerprint!=bridge_last_fingerprint))
+         {
+            bridge_pending_observed_at=now;
+            bridge_pending_body=candidate;
+            bridge_pending_fingerprint=fingerprint;
+            bridge_last_upload_micros=micros;
+            bridge_snapshot_dirty=false;
+         }
+      }
    }
-   if(bridge_pending_body=="")
+   bool pollOnly=bridge_local_relay && bridge_pending_body=="";
+   if(bridge_pending_body=="" && !pollOnly)
    {
       bridge_polling=false;
       return;
    }
+   string requestBody=pollOnly ? "{\"session_id\":"+BridgeJsonString(bridge_session)+",\"sequence\":"+IntegerToString(bridge_sequence)+"}" : bridge_pending_body;
    char body[];
-   int length=StringToCharArray(bridge_pending_body,body,0,WHOLE_ARRAY,CP_UTF8);
+   int length=StringToCharArray(requestBody,body,0,WHOLE_ARRAY,CP_UTF8);
    if(length>0) ArrayResize(body,length-1);
    char response[];
    string responseHeaders;
    string headers="Authorization: Bearer "+bridge_token+"\r\nContent-Type: application/json\r\nAccept: text/plain\r\n";
+   if(bridge_local_relay)
+   {
+      headers+="X-Duplikat-Receipt-Pending: "+(bridge_has_receipt ? "1" : "0")+"\r\n";
+      if(pollOnly) headers+="X-Duplikat-Poll: 1\r\n";
+   }
    ResetLastError();
-   int status=WebRequest("POST",bridge_base_url+"/api/terminal/v1/exchange",headers,5000,body,response,responseHeaders);
+   string endpoint=bridge_local_relay ? bridge_relay_url+"/exchange" : bridge_base_url+"/api/terminal/v1/exchange";
+   int status=WebRequest("POST",endpoint,headers,bridge_local_relay ? 150 : 5000,body,response,responseHeaders);
    if(status!=200)
    {
       if(status!=bridge_last_http_status) Print("Duplikat: exchange unavailable (HTTP ",status,"). Check terminal WebRequest allowlist and connection status. No order has been retried.");
@@ -344,6 +402,19 @@ void BridgePoll()
    bridge_last_http_status=200;
    string text=CharArrayToString(response,0,ArraySize(response),CP_UTF8);
    StringReplace(text,"\r","");
+   if(bridge_local_relay)
+   {
+      if(text=="WAIT") { bridge_polling=false; return; }
+      if(StringFind(text,"PUSH\n")==0)
+      {
+         BridgeCommand pushed;
+         if(!bridge_has_receipt && BridgeParseCommand(StringSubstr(text,5),pushed)) BridgeRunCommand(pushed);
+         bridge_polling=false;
+         return;
+      }
+      if(StringFind(text,"REPLY\n")!=0 || pollOnly) { bridge_polling=false; return; }
+      text=StringSubstr(text,6);
+   }
    string lines[];
    string acknowledgement[];
    if(StringLen(text)>8192 || StringSplit(text,'\n',lines)<2 || StringSplit(lines[0],'|',acknowledgement)!=3 || acknowledgement[0]!="OK" ||
@@ -360,6 +431,8 @@ void BridgePoll()
    }
    bridge_sequence++;
    bridge_pending_body="";
+   bridge_last_fingerprint=bridge_pending_fingerprint;
+   bridge_pending_fingerprint="";
    if(lines[1]!="NONE")
    {
       BridgeCommand command;

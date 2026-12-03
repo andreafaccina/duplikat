@@ -14,5 +14,8 @@ interface DemoClientContract
 
     public function drain(): void;
 
+    /** @return list<array<string, mixed>> */
+    public function waitForEvents(float $timeoutSeconds): array;
+
     public function close(): void;
 }

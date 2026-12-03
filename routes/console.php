@@ -1,8 +1,13 @@
 <?php
 
+use App\Services\Billing\AxerveClient;
 use Illuminate\Foundation\Inspiring;
 use Illuminate\Support\Facades\Artisan;
+use Illuminate\Support\Facades\Schedule;
 
 Artisan::command('inspire', function () {
     $this->comment(Inspiring::quote());
 })->purpose('Display an inspiring quote');
+
+Schedule::command('billing:renew-axerve --limit=100')->everyMinute()->withoutOverlapping(30)
+    ->when(fn (): bool => app(AxerveClient::class)->configured());

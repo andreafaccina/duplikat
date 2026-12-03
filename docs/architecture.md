@@ -15,12 +15,17 @@ Il coordinatore riceve snapshot completi, recenti e con continuità verificata; 
 | Persistenza | MySQL | InnoDB, ledger transazionale, vincoli univoci, lock per account; denaro/quantità in interi scalati |
 | Queue MVP | Database Laravel | Accodamento nella stessa transazione del ledger; nessun dual-write Redis/DB |
 | Queue crescita | Outbox MySQL → Redis Streams / RabbitMQ | Relay idempotente, retry e DLQ; Kafka soltanto con volumi e retention che lo giustificano |
-| Connettore cTrader | C#/.NET, SDK ufficiale e Protobuf | Connessioni persistenti, OAuth e rate limiter; Python SDK alternativa valida |
+| Connettore cTrader | Worker PHP, JSON su WSS | Eventi bufferizzati, OAuth, heartbeat, rate limiter e riconciliazione immediata; .NET/Protobuf possibile evoluzione |
 | Connettore MT4 | EA MQL4 + bridge Windows | Stato terminale e WebRequest; API broker/Manager solo con accordo e diritti verificati |
-| Connettore MT5 | EA MQL5 oppure agent Python Windows + terminale | Python non è una API cloud indipendente; isolare processi/terminali e supervisionarli |
+| Connettore MT5 | EA MQL5 + relay Go locale | OnTradeTransaction segnala cambiamenti; terminale hedged sempre attivo |
+| Trasporto MT4/MT5 | Gateway Go SSE + agent Go loopback | Stream persistente fuori da PHP, HTTP asincrono per snapshot, nessuna dipendenza esterna Go |
 | Altre piattaforme | Adapter per capability | Dichiarare supporto a market/pending, hedging/netting, partial fill e modifica SL/TP |
 
-Implementazione attuale cTrader: processo Laravel `ctrader:work` con JSON su WSS TLS, usando phrity/websocket 4.1.0; endpoint demo fisso. Evita un secondo runtime nell'MVP. La scelta .NET/Protobuf nella tabella resta l'alternativa per un gateway separato a scala maggiore.
+Implementazione attuale cTrader: processo Laravel `ctrader:work` con JSON su WSS TLS, usando phrity/websocket 4.1.0; endpoint demo fisso. Un buffer FIFO conserva gli eventi che intercalano le risposte; overflow/disconnessione impongono reconnect e riconciliazione. Il worker attende sul socket, viene svegliato dagli eventi e mantiene un fallback periodico di 15 secondi configurabile. La cache delle autorizzazioni è limitata al socket e al fingerprint del token.
+
+Il percorso veloce MetaTrader usa l'EA con timer locale di 50 ms, un agent sullo stesso host e un gateway sul server. L'EA esegue soltanto WebRequest su loopback; l'agent carica snapshot su cambiamento/heartbeat e riceve comandi sulla SSE. Laravel autentica sessione e tenant e committa la consegna prima che il gateway scriva sulla stream. Il gateway non decide sizing o rischio e non custodisce password broker. La modalità HTTPS diretta a due secondi rimane disponibile per compatibilità.
+
+Il coordinatore preserva gli UUID dei comandi queued ancora validi, annulla quelli divenuti obsoleti e riserva il volume queued/dispatched per l'esposizione. Una raffica non viene esclusa per la sola presenza di un comando dispatched; gli unknown sospendono nuove aperture finché arriva evidenza. La claim serializza un solo comando outstanding per follower, rivalutando sotto lock pausa, regola, snapshot e source; chiusure prima delle nuove aperture. La pagina espone coda e conferma in millisecondi server, senza assumere sincronizzazione submillisecondo degli orologi EA.
 
 Il worker mantiene un lease con fencing, autentica i conti demo importati e usa snapshot autorevoli per copia e riconciliazione. I comandi vengono committati prima dell'invio e le chiamate broker avvengono fuori dalle transazioni. Stati principali: submitting → filled/rejected/unknown; gli unknown non vengono reinviati. Label, clientOrderId e storico ordini consentono il recupero; un fill parziale non viene assunto definitivo senza evidenza terminale. Le chiusure e la gestione delle posizioni continuano durante una sospensione delle nuove aperture.
 
@@ -37,9 +42,13 @@ flowchart LR
   Q --> E[Copy worker: account locks + risk]
   E --> P[Paper adapter — implementato]
   W --> C[cTrader PHP worker / OAuth / JSON WSS demo]
-  M[Windows terminals / MT4 MT5 EA demo] --> A[HTTPS bearer ingress / terminal coordinator]
+  M[Windows terminals / MT4 MT5 EA demo] --> L[Agent Go loopback]
+  L --> G[Gateway Go / HTTPS uploads]
+  G --> A[Bearer ingress / terminal coordinator]
+  G -->|SSE persistente| L
+  L -->|Comando / journal| M
   A --> DB
-  A --> M
+  A -->|Claim committata| G
   C --> B[Broker]
   M --> B
   C --> R[Reconciliation / execution reports]
@@ -55,7 +64,15 @@ Stati esecuzione: pending → simulated / rejected. Posizioni paper: open → cl
 Sizing MVP: rapporto fisso in basis points, arrotondato verso il basso allo step del follower. Ammessi solo simboli espliciti EURUSD/GBPUSD con medesima specifica paper e conti EUR. Limiti per ordine e esposizione aggregata in micro-lotti. Non è sizing monetario del rischio: non include prezzo, SL, conversione FX, margine, drawdown o slippage. Mapping simboli, contract size, specifiche aggiornate e sizing per rischio richiedono dati broker prima del live.
 
 ## Sicurezza e produzione
-Sessioni HttpOnly, SameSite Lax, CSRF, password hash Laravel, throttling login/registrazione/API. Tutte le query applicative sono scoped al proprietario; foreign ID altrui non autorizzano accesso. Nessuna password broker raccolta. Segreti OAuth futuri in secret manager/KMS, mai nel browser o log. Audit di creazione e modifica configurazioni nella stessa transazione. TLS, cookie secure, APP_DEBUG=false, database privato, backup/PITR e ripristino provato. MFA, verifica email, reset password, billing e ruoli multiutente non sono implementati: necessari secondo il piano commerciale prima di un lancio pubblico.
+Sessioni HttpOnly, SameSite Lax, CSRF, password hash Laravel, throttling login/registrazione/API. Tutte le query applicative sono scoped al proprietario; foreign ID altrui non autorizzano accesso. Nessuna password broker raccolta. Segreti OAuth in secret manager/KMS in produzione, mai nel browser o log. Audit di creazione e modifica configurazioni nella stessa transazione. TLS, cookie secure, APP_DEBUG=false, database privato, backup/PITR e ripristino provato. MFA, verifica email, reset password e ruoli multiutente non sono implementati: necessari secondo il piano commerciale prima di un lancio pubblico. Il ruolo amministrativo billing è assegnabile soltanto dalla CLI.
+
+## Diritti commerciali e pagamenti
+
+`Entitlements` legge piani e copertura pagata locali. Nessuna chiamata a Stripe avviene nel percorso di una copia. Quote globali per utente, con ledger per riferimento stabile di apertura e contatori riservato/consumato per mese UTC; l'owner lock serializza riserva, dispatch, consume e release con gli altri vincoli del trading. Il piano Free iniziale include una coppia abilitata e 60 aperture; il piano paid è uno snapshot dei limiti al checkout. Su un downgrade gli altri follower non ricevono nuove aperture, mentre chiusure e SL/TP rimangono gestibili.
+
+`PaymentManager` seleziona Stripe, PayPal oppure Gestpay/Axerve tramite catalogo e registro provider amministrativo, inizialmente tutto disattivato. Cliente, prezzo e nonce derivano dal server; le chiamate provider avvengono fuori dalle transazioni proprietario. Il browser non può attivare piani. Stripe verifica firma e fattura canonica; PayPal verifica la notifica tramite API e richiede transazioni completate; Axerve legge un risultato canonico acquisito, con token e SCA iniziale verificati. Event ID/hash evitano duplicati e la versione di sincronizzazione impedisce commit obsoleti dopo richieste concorrenti. La guardia comune impedisce un secondo abbonamento mentre esistono pagamenti o rinnovi incerti, anche passando fra provider.
+
+PayPal e Stripe gestiscono le loro ricorrenze. Axerve richiede First autenticata e Next merchant-initiated: il comando pianificato usa token cifrato, consenso versionato e ledger univoco subscription/periodo, committato prima del submit. Esiti incerti vengono riconciliati senza ritentare addebiti; disdetta e invio sono serializzati, con eventuali tentativi già iniziati da verificare. Disattivare un provider nel catalogo blocca solo nuovi acquisti. Il portale Stripe è vincolato a pagamento e annullamento a fine periodo; modifiche tra piani paid e prorata restano un'evoluzione.
 
 Per il gateway live: mTLS/service identity, token scoped account, replay protection, sequence per conto, inbox/outbox persistente, lease e fencing dei connettori. Dopo timeout broker stato unknown, riconciliare prima di risottomettere; clientOrderId non implica deduplicazione lato broker. Conservare legami ordine/deal/posizione, partial fill e close proporzionali. Separare demo/live, clock sync, freshness quotes/equity, circuit breaker, kill switch operativo e disaster recovery.
 
@@ -77,3 +94,6 @@ Milioni di utenti registrati non equivalgono a milioni di conti attivi. Misurare
 - Heartbeat cTrader almeno ogni 10 secondi: https://help.ctrader.com/open-api/faq/
 - MT5 Python comunica con il terminale: https://www.mql5.com/en/docs/python_metatrader5
 - MT4 WebRequest sincrono, URL da autorizzare nel terminale: https://docs.mql4.com/common/webrequest
+- Stripe Checkout e ciclo abbonamenti: https://docs.stripe.com/api/checkout/sessions/create e https://docs.stripe.com/billing/subscriptions/webhooks
+- PayPal Subscriptions e webhooks: https://developer.paypal.com/api/subscriptions/v1 e https://developer.paypal.com/docs/subscriptions/reference/webhooks/
+- Gestpay/Axerve ricorrenze e stati: https://docs.fabrick.com/en/payment-hub-and-orchestra/ecommerce/features/recurring-payments/ e https://docs.fabrick.com/en/payment-hub-and-orchestra/ecommerce/payments-management/transaction-state/

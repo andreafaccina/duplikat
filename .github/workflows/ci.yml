@@ -1,6 +1,24 @@
 name: Verify
 on: [push, pull_request]
 jobs:
+  terminal-relay:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    defaults:
+      run:
+        working-directory: resources/terminal/relay
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.x'
+          cache: false
+      - run: go test ./...
+      - run: go vet ./...
+      - run: go test -race ./...
+        if: runner.os == 'Linux'
   test:
     runs-on: ubuntu-latest
     strategy:

@@ -56,7 +56,7 @@ class CopyTradingTest extends TestCase
     private function process(TradeEvent $event): CopyExecution
     {
         $execution = CopyExecution::where('trade_event_id', $event->id)->firstOrFail();
-        (new ProcessCopyExecution($execution->id))->handle(new PaperAdapter);
+        (new ProcessCopyExecution($execution->id))->handle(app(PaperAdapter::class));
 
         return $execution->fresh();
     }

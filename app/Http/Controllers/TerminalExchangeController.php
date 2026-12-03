@@ -7,14 +7,16 @@ use App\Models\TerminalCommand;
 use App\Models\TerminalLink;
 use App\Models\TerminalSnapshot;
 use App\Models\User;
+use App\Services\Billing\Entitlements;
 use App\Trading\Terminal\TerminalCoordinator;
+use App\Trading\Terminal\TerminalDelivery;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\DB;
 use Symfony\Component\HttpFoundation\Response;
 
 class TerminalExchangeController extends Controller
 {
-    public function __invoke(TerminalExchangeRequest $request, TerminalCoordinator $coordinator): Response
+    public function __invoke(TerminalExchangeRequest $request, TerminalCoordinator $coordinator, TerminalDelivery $delivery, Entitlements $entitlements): Response
     {
         $data = $request->validated();
         $data['sequence'] = (int) $data['sequence'];
@@ -37,7 +39,7 @@ class TerminalExchangeController extends Controller
         unset($symbol);
         $authenticated = $request->attributes->get('terminal_link');
         $hash = hash('sha256', $request->getContent());
-        $text = DB::transaction(function () use ($data, $authenticated, $hash, $coordinator): string {
+        $text = DB::transaction(function () use ($data, $authenticated, $hash, $coordinator, $delivery, $entitlements): string {
             User::whereKey($authenticated->user_id)->lockForUpdate()->firstOrFail();
             $link = TerminalLink::whereKey($authenticated->id)->lockForUpdate()->firstOrFail();
             abort_unless($link->status !== 'revoked' && hash_equals($link->token_hash, $authenticated->token_hash), 401, 'Credenziale terminale revocata.');
@@ -70,28 +72,25 @@ class TerminalExchangeController extends Controller
                     abort_unless($receipt['volume_micros'] > 0 && $receipt['volume_micros'] <= $command->requested_volume_micros, 422, 'Volume eseguito non valido.');
                 }
                 if (in_array($command->status, ['dispatched', 'unknown'], true)) {
+                    if ($receipt['status'] === 'rejected' && $command->kind === 'open') {
+                        $entitlements->release($link->user_id, 'terminal:copy:'.$command->terminal_copy_id.':open');
+                    }
                     $command->update(['status' => $receipt['status'] === 'rejected' ? 'rejected' : 'unknown',
                         'payload' => $receipt['status'] === 'filled' ? [...$command->payload, 'receipt_ticket' => $receipt['ticket'], 'receipt_volume_micros' => $receipt['volume_micros'] !== null ? (int) $receipt['volume_micros'] : null] : $command->payload,
                         'error_code' => $receipt['status'] === 'filled' ? 'filled_receipt_waiting_snapshot' : ($receipt['error_code'] ?? 'agent_result_unknown'),
-                        'finished_at' => $receipt['status'] === 'rejected' ? now() : null]);
+                        'finished_at' => $receipt['status'] === 'rejected' ? now() : null,
+                        'receipt_at_ms' => $command->receipt_at_ms ?? now()->getTimestampMs()]);
                 }
                 $ack = $command->command_id;
             }
             $coordinator->reconcile($link->user_id);
-            $line = 'NONE';
-            $command = TerminalCommand::where('terminal_link_id', $link->id)->where('status', 'queued')->orderBy('id')->first();
-            if ($command && $data['account']['connected'] && $data['account']['trade_allowed'] && $data['continuity_ok']) {
-                $command->update(['status' => 'dispatched', 'submitted_at' => now(), 'expires_at' => now()->addSeconds(10)]);
-                $p = $command->payload;
-                $line = implode('|', ['COMMAND', $command->command_id, $command->kind, $p['symbol'], $p['side'], $command->requested_volume_micros,
-                    $p['ticket'] ?? '0', $p['stop_loss'], $p['take_profit'], $p['magic'], now()->getTimestampMs(), $command->expires_at->getTimestampMs()]);
-            }
+            $line = $delivery->claim($link) ?? 'NONE';
             $text = 'OK|'.$data['sequence'].'|'.$ack."\n".$line;
             $link->update(['last_sequence' => $data['sequence'], 'last_request_hash' => $hash, 'last_response' => $text]);
 
             return $text;
         }, 3);
 
-        return response($text)->header('Content-Type', 'text/plain; charset=UTF-8')->header('Cache-Control', 'no-store');
+        return response($text, 200, $delivery->headers($authenticated));
     }
 }

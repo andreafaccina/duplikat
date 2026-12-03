@@ -26,11 +26,17 @@ class TerminalController extends Controller
             $link->unsetRelation('snapshot');
         }
 
+        $commands = TerminalCommand::where('user_id', $request->user()->id)->latest('id')->limit(50)->get()->makeHidden('payload');
+        foreach ($commands as $command) {
+            $command->setAttribute('queue_wait_ms', $command->queued_at_ms !== null && $command->dispatched_at_ms !== null ? max(0, $command->dispatched_at_ms - $command->queued_at_ms) : null);
+            $command->setAttribute('confirmation_ms', $command->dispatched_at_ms !== null && $command->confirmed_at_ms !== null ? max(0, $command->confirmed_at_ms - $command->dispatched_at_ms) : null);
+        }
+
         return response()->json([
             'configured' => true,
             'links' => $links,
             'copies' => TerminalCopy::where('user_id', $request->user()->id)->with('rule')->latest('id')->limit(100)->get(),
-            'commands' => TerminalCommand::where('user_id', $request->user()->id)->latest('id')->limit(50)->get()->makeHidden('payload'),
+            'commands' => $commands,
         ])->header('Cache-Control', 'no-store');
     }
 

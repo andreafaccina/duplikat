@@ -148,3 +148,23 @@ test('fresh snapshots with uncertain continuity or disabled trading do not appea
     await expect(page.getByRole('alert').filter({ hasText: 'non cancellare journal per forzare retry' })).toBeVisible();
     await expect(page.getByRole('alert').filter({ hasText: 'Permessi di trading disabilitati' })).toBeVisible();
 });
+
+test('terminal command timings preserve zero milliseconds and distinguish unavailable measurements', async ({ page }) => {
+    const command = (id, kind, queueWait, confirmation) => ({ id, kind, status: 'filled', requested_volume_micros: 50000, error_code: null, created_at: '2026-12-02T10:00:00Z', queue_wait_ms: queueWait, confirmation_ms: confirmation });
+    await mockApi(page, { commands: [command(10, 'open', 0, 0), command(11, 'close', null, null), command(12, 'amend', 125, 250)] });
+    await page.goto('/');
+    await page.getByRole('button', { name: 'MT4 / MT5 demo', exact: true }).click();
+
+    const commands = page.locator('section').filter({ has: page.getByRole('heading', { name: 'Comandi MetaTrader', exact: true }) });
+    await expect(commands.getByRole('columnheader', { name: 'Coda / conferma', exact: true })).toBeVisible();
+    const opening = commands.getByRole('row').filter({ has: page.getByRole('cell', { name: 'Apertura', exact: true }) });
+    await expect(opening.getByText('Coda: 0 ms', { exact: true })).toBeVisible();
+    await expect(opening.getByText('Conferma: 0 ms', { exact: true })).toBeVisible();
+    const closing = commands.getByRole('row').filter({ has: page.getByRole('cell', { name: 'Chiusura', exact: true }) });
+    await expect(closing.getByText('Coda: —', { exact: true })).toBeVisible();
+    await expect(closing.getByText('Conferma: —', { exact: true })).toBeVisible();
+    const amendment = commands.getByRole('row').filter({ has: page.getByRole('cell', { name: 'Modifica SL/TP', exact: true }) });
+    await expect(amendment.getByText('Coda: 125 ms', { exact: true })).toBeVisible();
+    await expect(amendment.getByText('Conferma: 250 ms', { exact: true })).toBeVisible();
+    await expect(commands).not.toContainText(/NaN|undefined/);
+});

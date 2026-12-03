@@ -2,6 +2,8 @@
 
 namespace Tests\Feature;
 
+use App\Models\BillingPlan;
+use App\Models\BillingUsagePeriod;
 use App\Models\CopyRule;
 use App\Models\CTraderCommand;
 use App\Models\CTraderConnection;
@@ -14,6 +16,7 @@ use App\Trading\CTrader\ConnectionLease;
 use App\Trading\CTrader\DemoClientContract;
 use App\Trading\CTrader\DemoClientFactory;
 use App\Trading\CTrader\DemoCopier;
+use App\Trading\CTrader\ProtocolException;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Str;
 use RuntimeException;
@@ -73,6 +76,43 @@ class CTraderCopierTest extends TestCase
         $this->assertDatabaseHas('ctrader_copies', ['status' => 'open', 'follower_initial_volume' => 500000, 'follower_volume' => 500000]);
         $this->assertSame(1.05, $broker->positions['102']['9001']['stopLoss']);
         $this->assertDatabaseCount('ctrader_commands', 2);
+        $this->assertSame(1, BillingUsagePeriod::sole()->consumed_count);
+        $this->assertSame(0, BillingUsagePeriod::sole()->reserved_count);
+    }
+
+    public function test_billing_limits_new_ctrader_openings_without_preventing_full_close(): void
+    {
+        [$connection, , , , $broker, $lease] = $this->scenario();
+        BillingPlan::where('code', 'free')->update(['monthly_trade_limit' => 1]);
+        $this->cycle($connection, $broker, $lease);
+        $broker->positions['101']['7002'] = [...$broker->positions['101']['7001'], 'positionId' => 7002];
+
+        $this->cycle($connection, $broker, $lease);
+
+        $this->assertSame(1, $broker->opens);
+        $this->assertDatabaseHas('ctrader_copies', ['master_position_id' => '7002', 'status' => 'ignored']);
+        $this->assertDatabaseHas('audit_entries', ['action' => 'ctrader.copy_ignored']);
+        $broker->positions['101'] = [];
+        $this->cycle($connection, $broker, $lease);
+        $this->assertDatabaseHas('ctrader_commands', ['kind' => 'close', 'status' => 'filled']);
+        $this->assertSame(1, BillingUsagePeriod::sole()->consumed_count);
+        $this->assertSame(0, BillingUsagePeriod::sole()->reserved_count);
+    }
+
+    public function test_known_ctrader_refusal_releases_quota_before_another_opening(): void
+    {
+        [$connection, , , , $broker, $lease] = $this->scenario();
+        BillingPlan::where('code', 'free')->update(['monthly_trade_limit' => 1]);
+        $broker->rejectNextOpening = true;
+
+        $this->cycle($connection, $broker, $lease);
+
+        $this->assertSame(0, BillingUsagePeriod::sole()->reserved_count);
+        $this->assertSame(0, BillingUsagePeriod::sole()->consumed_count);
+        $this->assertDatabaseHas('ctrader_commands', ['kind' => 'open', 'status' => 'rejected']);
+        $broker->positions['101']['7002'] = [...$broker->positions['101']['7001'], 'positionId' => 7002];
+        $this->cycle($connection, $broker, $lease);
+        $this->assertSame(1, BillingUsagePeriod::sole()->consumed_count);
     }
 
     public function test_partial_and_full_closes_continue_during_pause_and_disabled_rule(): void
@@ -102,6 +142,8 @@ class CTraderCopierTest extends TestCase
             $this->fail('Expected ambiguous execution');
         } catch (AmbiguousResult) {
             $this->assertDatabaseHas('ctrader_commands', ['status' => 'unknown']);
+            $this->assertSame(1, BillingUsagePeriod::sole()->reserved_count);
+            $this->assertSame(0, BillingUsagePeriod::sole()->consumed_count);
         }
 
         $this->cycle($connection, $broker, $lease);
@@ -110,6 +152,8 @@ class CTraderCopierTest extends TestCase
         $this->assertDatabaseCount('ctrader_commands', 1);
         $this->assertDatabaseHas('ctrader_commands', ['status' => 'filled', 'broker_position_id' => '9001']);
         $this->assertDatabaseHas('ctrader_copies', ['status' => 'open', 'follower_position_id' => '9001']);
+        $this->assertSame(1, BillingUsagePeriod::sole()->consumed_count);
+        $this->assertSame(0, BillingUsagePeriod::sole()->reserved_count);
     }
 
     public function test_unknown_open_without_broker_evidence_is_never_retried(): void
@@ -308,6 +352,8 @@ class DemoBrokerFake implements DemoClientContract
 
     public bool $loseReplyAfterOpening = false;
 
+    public bool $rejectNextOpening = false;
+
     public bool $loseReplyBeforeOpening = false;
 
     public array $orderHistory = [];
@@ -319,6 +365,11 @@ class DemoBrokerFake implements DemoClientContract
     public function close(): void {}
 
     public function drain(): void {}
+
+    public function waitForEvents(float $timeoutSeconds): array
+    {
+        return [];
+    }
 
     public function request(int $type, array $payload, int $expectedType, ?string $messageId = null): array
     {
@@ -335,6 +386,10 @@ class DemoBrokerFake implements DemoClientContract
         }
         if ($type === 2106) {
             $this->opens++;
+            if ($this->rejectNextOpening) {
+                $this->rejectNextOpening = false;
+                throw new ProtocolException('NO_MONEY');
+            }
             if ($this->loseReplyBeforeOpening) {
                 $this->loseReplyBeforeOpening = false;
                 throw new AmbiguousResult($messageId);

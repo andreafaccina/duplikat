@@ -15,7 +15,41 @@ Il cockpit riprende l'organizzazione funzionale di trade-copier.com: conti, mast
 - Ledger delle esecuzioni e audit delle configurazioni con isolamento per proprietario.
 - Migrazioni, Docker Compose Linux, CI SQLite/MySQL e test backend/browser.
 
-**Non implementato:** ambiente live, copia degli ordini pendenti, netting, incrementi di volume sulla stessa posizione master, copia incrociata cTrader↔MetaTrader, mapping manuale di nomi simbolo differenti, rischio monetario, billing, MFA, reset password e verifica email. Il form manuale crea conti paper; cTrader si importa tramite OAuth, MT4/MT5 si collegano dalla pagina terminali. Il piano gratuito da 60 trade/mese è ancora un requisito della roadmap, non un limite commerciale applicato dal connettore.
+**Non implementato:** ambiente live di trading, copia degli ordini pendenti, netting, incrementi di volume sulla stessa posizione master, copia incrociata cTrader↔MetaTrader, mapping manuale di nomi simbolo differenti, rischio monetario, MFA, reset password e verifica email. Il form manuale crea conti paper; cTrader si importa tramite OAuth, MT4/MT5 si collegano dalla pagina terminali. Il piano Free viene ora applicato ai tre motori; i pagamenti Stripe richiedono configurazione e collaudo del merchant.
+
+## Piano gratuito, abbonamenti e amministrazione
+
+La migrazione billing crea soltanto **Free: una coppia master/follower abilitata e 60 aperture copiate al mese**. Sono predisposti **Stripe, PayPal e Banca Sella/Gestpay-Axerve**, inizialmente tutti disattivati: si scelgono dall'amministrazione, senza modificare il motore di copia. Non vengono inventati prezzi o attivati abbonamenti. Il limite è globale per utente, condiviso fra paper, terminali e cTrader. Un'apertura su ciascun follower vale un trade; un fanout verso tre follower consuma tre trade. Chiusure e modifiche protettive non consumano quota. Il periodo è il mese solare UTC per tutti i piani, distinto dal ciclo mensile di addebito del provider; upgrade e downgrade non azzerano il consumo già registrato.
+
+Il motore prenota un utilizzo prima di inviare ogni apertura, nella stessa transazione del ledger sotto il lock del proprietario. Un rifiuto certo libera la prenotazione; un esito incerto la mantiene; una conferma consuma una sola apertura anche dopo replay o cambio mese. Le posizioni già aperte continuano a essere gestite dopo esaurimento quota o scadenza del piano, senza liquidazioni automatiche. Al downgrade, soltanto le prime N regole abilitate in ordine di creazione possono aprire nuove copie. Non vengono recuperate automaticamente aperture precedentemente escluse dal piano.
+
+Configurazione:
+
+1. Eseguire `php artisan migrate`. Registrare normalmente un account e assegnargli il ruolo tramite `php artisan billing:admin admin@example.com`. Per revocarlo usare `--revoke`. Il comando richiede un account esistente; nessun utente viene promosso automaticamente e registrazione/API cliente non possono assegnare il ruolo.
+2. Nella pagina **Amministrazione piani** configurare nome, prezzo mensile, valuta EUR/USD/GBP, numero di coppie e limite di aperture oppure illimitato. Associare ai piani il `price_...` Stripe, il piano `P-...` PayPal e/o abilitare Banca Sella. Prezzo e valuta dei cataloghi esterni vengono verificati sul server prima del checkout. Disattivare un piano lo toglie dai nuovi acquisti; gli abbonamenti già stipulati conservano lo snapshot dei limiti e del prezzo. Nella sezione provider attivare soltanto quelli desiderati e configurati; la disattivazione riguarda i nuovi acquisti, lasciando gestibili disdetta, esiti e rinnovi già autorizzati.
+3. Configurare soltanto sul server `STRIPE_MODE=test`, `STRIPE_SECRET`, `STRIPE_WEBHOOK_SECRET` e `STRIPE_PORTAL_CONFIGURATION_ID` (configurazione `bpc_...` del portale). Non inserire segreti nell'amministrazione, nel browser o nel repository. L'integrazione REST non aggiunge dipendenze Composer e usa la versione API fissata `2026-11-18.endive`.
+4. Registrare su Stripe il webhook HTTPS `/api/billing/stripe/webhook` con la stessa versione API e gli eventi `checkout.session.completed`, `customer.subscription.created`, `customer.subscription.updated`, `customer.subscription.deleted`, `invoice.paid`, `invoice.payment_failed`. Separare gli endpoint e i segreti test/live. La firma usa il corpo originale e una tolleranza di cinque minuti; mantenere l'orologio server sincronizzato.
+5. Configurare il Customer Portal per aggiornamento del metodo di pagamento e annullamento a fine periodo. **Disabilitare il cambio prezzo/piano nel portale**: il server verifica la configurazione prima di creare una sessione. I cambi fra due piani paid e le prorata non sono ancora implementati. Il percorso corrente copre Free → abbonamento e annullamento/scadenza → Free.
+
+### PayPal
+
+Configurare `PAYPAL_MODE=sandbox`, `PAYPAL_CLIENT_ID`, `PAYPAL_SECRET` e `PAYPAL_WEBHOOK_ID` sul server. Il piano esterno deve essere mensile REGULAR, intervallo 1, senza prova gratuita o quota iniziale, prezzo fisso corrispondente al catalogo e `auto_bill_outstanding=false`: il recupero aggregato degli arretrati non è supportato. Non cambiare il prezzo di un piano PayPal già sottoscritto; creare una nuova versione del piano per nuovi acquisti. Registrare `/api/billing/paypal/webhook` per `PAYMENT.SALE.COMPLETED` e gli eventi `BILLING.SUBSCRIPTION.CREATED`, `ACTIVATED`, `UPDATED`, `CANCELLED`, `SUSPENDED`, `EXPIRED`, `PAYMENT.FAILED`.
+
+L'approvazione ospitata da PayPal non concede diritti da sola: servono abbonamento canonico e transazione completata di importo/valuta corrispondenti. La verifica delle notifiche passa dall'API PayPal, senza scaricare certificati da URL arbitrari. La disdetta è disponibile nella pagina Abbonamento; ferma i rinnovi e conserva il periodo già pagato. Un esito ancora incerto mantiene bloccato un nuovo acquisto anche quando si sceglie un altro provider.
+
+### Banca Sella / Gestpay-Axerve
+
+L'adapter usa le API REST Gestpay/Axerve, checkout ospitato e ricorrenze First `01F` / Next `01N`. Occorrono API abilitate, tokenizzazione e operatività ricorrente sul contratto merchant. Configurare `AXERVE_MODE=sandbox`, `AXERVE_SHOP_LOGIN`, `AXERVE_API_KEY`; impostare `AXERVE_RECURRING_ENABLED=true` soltanto dopo aver verificato queste capacità del proprio esercente. I dati della carta restano nella pagina ospitata; Duplikat conserva il token cifrato, il riferimento First e il consenso versionato. L'accordo implementato dura un anno e richiede poi una nuova autorizzazione iniziale.
+
+Il checkout richiede consenso esplicito agli addebiti mensili, confrontato con prezzo e valuta mostrati. Callback GET/POST su `/api/billing/axerve/callback`: il risultato ricevuto non è autorevole; l'applicazione interroga il dettaglio del pagamento e verifica esercente, ordine, valuta, importo acquisito, token e autenticazione iniziale. Il primo pagamento deve risultare acquisito, non solo autorizzato: configurare l'acquisizione unificata sull'esercente, oppure completare l'acquisizione prima dell'attivazione.
+
+I rinnovi sono eseguiti dal comando `php artisan billing:renew-axerve --limit=100`, pianificato ogni minuto quando Axerve è configurata. In produzione mantenere lo scheduler Laravel (`schedule:work` o cron `schedule:run`) e cache condivisa. La scadenza segue l'anniversario mensile, conservando il giorno iniziale quando il calendario lo permette; il registro univoco impedisce un secondo invio per lo stesso periodo. Timeout ed esiti incerti avviano soltanto riconciliazioni, senza reinviare addebiti. La disdetta nella pagina Abbonamento ferma i futuri rinnovi; un tentativo già iniziato può richiedere prima la conferma del provider.
+
+Un checkout o rinnovo ambiguo senza identificativo canonico non viene liberato dal solo scorrere del tempo. Richiede verifica operativa della richiesta originale nel provider prima di consentire un altro abbonamento; non eliminare i record per forzare un nuovo pagamento. In caso di interruzione prolungata, gap di fatturazione o mandato scaduto, il sistema richiede verifica anziché recuperare automaticamente più addebiti arretrati.
+
+L'area **Abbonamento** mostra piano effettivo, provider disponibili, coppie, aperture consumate/prenotate, prossima finestra UTC, copertura pagata e pagamenti/documenti disponibili. Il ritorno `?billing=success` non attiva alcun diritto: occorre la verifica del pagamento tramite il provider. Rinnovi non riusciti applicano il piano gratuito senza periodo di tolleranza aggiuntivo; la disdetta conserva i diritti fino alla scadenza pagata. I checkout usano riferimenti persistenti e URL controllati; la guardia condivisa impedisce doppi abbonamenti anche passando da un provider all'altro. I record dei pagamenti PayPal/Axerve non sostituiscono la fatturazione fiscale del merchant.
+
+**Collaudo pagamenti:** i test locali simulano le risposte provider e le notifiche; nessun cliente reale, checkout remoto, addebito o abbonamento è stato creato dall'agente. Prima di pubblicare completare acquisto, rinnovo e disdetta nei sandbox dei provider scelti, inclusi callback ritardati e perdita delle risposte. Restano da verificare le capacità effettive del merchant Axerve e la configurazione fiscale/fatture. Non sono implementati rimborsi automatici, cambio diretto fra piani paid, email transazionali o gestione fiscale applicativa.
 
 ## Collegare MT4 e MT5 demo
 
@@ -38,7 +72,7 @@ MQL5/Experts/Duplikat/
 5. In ciascun terminale autorizzare l'URL HTTPS del servizio nella lista WebRequest delle opzioni Expert Advisor. Applicare l'EA a **un solo grafico per conto**, impostare AgentToken e URL (`ServiceUrl` su MT4, `DuplikatUrl` su MT5), abilitare i permessi di trading automatico. Gli EA verificano comunque conto demo e identità prima di ogni operazione. `AllowLocalHttp=false` resta il default; l'eccezione opzionale permette HTTP soltanto su loopback per sviluppo locale.
 6. Attendere il primo snapshot: il conto passa da `terminal_pending` a `terminal_demo`. Creare una regola tra i conti verificati, con EURUSD o GBPUSD disponibili con identico contract size e precisione prezzo. Aprire poi una **nuova posizione market sul master** e confrontare apertura, SL/TP, chiusure parziali e completa sul follower e nella pagina Duplikat.
 
-Gli EA usano OnTimer ogni due secondi e richiedono terminali sempre in esecuzione (PC/VPS); non serve un worker PHP separato per questi due connettori. Il server pianifica i comandi quando riceve snapshot completi e recenti da entrambi i conti. Quelli offline, con clock non sincronizzato, snapshot scaduto o continuità non verificabile non autorizzano nuove azioni. La pausa applicativa blocca nuove aperture e lascia consentite le riduzioni/chiusure.
+La modalità HTTPS diretta mantiene il polling ogni due secondi. Per il percorso a bassa latenza usare il relay streaming descritto sotto. I terminali devono restare in esecuzione (PC/VPS). Il server pianifica i comandi quando riceve snapshot completi e recenti da entrambi i conti. Quelli offline, con clock non sincronizzato, snapshot scaduto o continuità non verificabile non autorizzano nuove azioni. La pausa applicativa blocca nuove aperture e lascia consentite le riduzioni/chiusure.
 
 Affidabilità e limiti:
 - Comandi registrati prima della consegna; UUID, sequenze e journal locale persistente impediscono il reinvio automatico dopo timeout o riavvio. I comandi consegnati scadono dopo 10 secondi, e un lease di 15 secondi impedisce due EA concorrenti. Comandi già consegnati possono essere in corso quando si revoca un token.
@@ -50,6 +84,25 @@ Affidabilità e limiti:
 - Token revocati/rigenerati interrompono nuovi invii; non chiudono automaticamente posizioni già aperte. Gli errori noti close/amend possono essere rivalutati dalla UI; gli unknown richiedono prima riconciliazione.
 
 **Collaudo operativo ancora da eseguire:** non sono stati avviati terminali né modificati i conti installati su questa macchina. I test backend/browser usano snapshot e ricevute controllati; la compilazione reale dei due EA è riuscita. Prima di considerare il collegamento operativo verificare la copia completa tra due conti demo e il recupero dopo interruzione di rete/terminale. Non è dichiarata una capacità di milioni di conti attivi: polling, scritture e fanout richiedono misure di carico e ulteriori ottimizzazioni.
+
+## Modalità streaming MT4 / MT5
+
+Sono implementati due processi Go, senza dipendenze esterne: un gateway sul server e un agent locale sul PC/VPS dei terminali. Laravel continua a gestire autorizzazione, rischio e ledger MySQL; la connessione SSE persistente viene mantenuta dal gateway Go, senza occupare un worker PHP per ogni terminale. Le aperture ravvicinate restano in una coda stabile, con volume riservato e una consegna per volta su ciascun follower.
+
+1. Applicare le migrazioni aggiornate. Dal repository, nella cartella `resources/terminal/relay`, verificare `go test ./...` e compilare `./cmd/gateway` e `./cmd/agent`. È installato e verificato Go 1.26.4; `go.mod` dichiara il minimo di linguaggio 1.23. Distribuire i binari compilati per il sistema operativo del server e per Windows sull'host dei terminali.
+2. Sul server avviare `go run ./cmd/gateway --laravel https://app.example --listen 127.0.0.1:8090`. Pubblicare il gateway dietro un reverse proxy HTTPS dedicato, ad esempio `https://relay.example`, con streaming/flush abilitati, buffering e caching disabilitati su `/stream`, timeout superiori al keepalive e header Authorization inoltrato. Il gateway deve raggiungere l'origine Laravel effettiva.
+3. Sul PC/VPS dei terminali avviare `go run ./cmd/agent --upstream https://relay.example`. L'agent ascolta esclusivamente su `127.0.0.1:8091`; gli EA gli passano i token in memoria. Non inserire token o password nella riga di comando, negli URL o nei log.
+4. Negli EA impostare `UseLocalRelay=true` e `LocalRelayUrl=http://127.0.0.1:8091`, autorizzando questo URL nella lista WebRequest. Conservare il normale URL del servizio e AgentToken. Il processo locale deve restare attivo assieme ai terminali.
+
+In modalità relay, gli EA controllano il canale locale ogni 50 ms; MT5 segnala i cambiamenti con OnTradeTransaction, MT4 confronta lo stato dal timer. Gli snapshot viaggiano solo su cambiamento o heartbeat di circa un secondo. I comandi per il follower arrivano dalla stream senza attendere il prossimo snapshot. La WebRequest sincrona rimane limitata al loopback (timeout 150 ms); la rete Internet viene gestita asincronamente dal processo locale. Una ricevuta pendente ha precedenza su ulteriori comandi; il journal persistente e la conferma MySQL rimangono obbligatori.
+
+Per sviluppo tutto su una macchina, le CLI accettano `--allow-local-http` soltanto verso loopback; il gateway può puntare all'origine locale Laravel e l'agent a `http://127.0.0.1:8090`. In produzione usare HTTPS per entrambi i collegamenti remoti, supervisionare i processi e gestire certificati, restart e health check. Questa modifica non avvia automaticamente servizi né EA sui conti installati.
+
+La pagina MT4/MT5 mostra il tempo in coda e il tempo fino alla conferma dell'esecuzione, misurati dal server in millisecondi. L'intervallo locale di 50 ms è una scelta del timer, **non una latenza broker misurata o garantita**. Il collaudo di rete/broker resta da eseguire su demo. La copia rimane basata su snapshot autorevoli: una posizione aperta e chiusa interamente fra due rilevazioni può non essere replicata.
+
+Su questo workspace i binari Go compilati si trovano in `.codex/relay-build/`: agent Windows amd64, gateway Windows amd64 e gateway Linux amd64. La compilazione Linux è incrociata; il binario Linux non è stato eseguito qui. I sorgenti e i test sono in `resources/terminal/relay/`; i binari locali restano esclusi dal repository.
+
+Il registry delle stream è in memoria: tutti i terminali dello stesso utente devono raggiungere la stessa istanza gateway. Prima di più repliche servono routing per tenant o notifiche condivise e ownership distribuita dei link. L'attuale heartbeat e la riconciliazione scrivono ancora su MySQL: misurare connessioni attive, fanout, query e carico prima di dichiarare capacità elevate. Nessuna prova di milioni di conti attivi è stata eseguita.
 
 ## Collegare cTrader demo
 
@@ -75,10 +128,10 @@ La callback verifica uno `state` monouso legato a utente/sessione. **L'echo di s
 Creare una regola tra i conti importati e avviare un worker per l'ID del collegamento mostrato nella pagina (sostituire `1` con quello effettivo):
 
 ```powershell
-php artisan ctrader:work 1 --sleep=2
+php artisan ctrader:work 1 --reconcile-interval=15
 ```
 
-Il worker mantiene il WebSocket TLS verso **demo.ctraderapi.com:5036**, con heartbeat e rate limit. L'endpoint live non è configurabile. `--once` esegue un ciclo e termina. Un lease database impedisce due worker sullo stesso collegamento e protegge ogni invio; i comandi sono persistiti prima della chiamata broker, fuori dalla transazione SQL.
+Il worker mantiene il WebSocket TLS verso **demo.ctraderapi.com:5036**, con heartbeat e rate limit. Gli eventi di esecuzione e protezione svegliano immediatamente la riconciliazione; gli eventi ricevuti durante un'altra richiesta vengono conservati in un buffer limitato, senza essere scartati. Non c'è più lo sleep fisso di due secondi tra i cicli. Il fallback periodico è configurato da `CTRADER_RECONCILE_INTERVAL_SECONDS=15` o `--reconcile-interval`; `--sleep` rimane un alias compatibile. Le autorizzazioni dei conti vengono riutilizzate per connessione/token e invalidate su reconnect o cambio token. L'endpoint live non è configurabile. `--once` esegue un ciclo e termina. Un lease database impedisce due worker sullo stesso collegamento e protegge ogni invio; i comandi sono persistiti prima della chiamata broker, fuori dalla transazione SQL. Gli eventi attivano letture autorevoli e verifiche: non eliminano i round trip broker né garantiscono una latenza specifica.
 
 Aprire una nuova posizione **market sul master da cTrader**, dopo la creazione della regola e con worker in esecuzione. Il follower riceve un ordine demo dimensionato usando lot size e step del suo simbolo. Verificare su entrambi i terminali e nella UI: apertura, variazione SL/TP, riduzione parziale e chiusura completa. I limiti di rischio sono sui lotti, non sulla perdita monetaria.
 
@@ -94,7 +147,7 @@ Perimetro del motore:
 
 Con Docker Linux: impostare CTRADER_CONNECTION_ID in `.env`, poi `docker compose --profile ctrader up -d ctrader-worker`. La build Docker e i test MySQL vanno verificati in un ambiente Linux disponibile.
 
-**Stato del collaudo:** 64 test backend e 6 test browser superati; handshake TLS/WebSocket con l'endpoint demo ufficiale verificato senza autenticazione. L'utente deve ancora creare app e conti demo: non sono stati autenticati conti cTrader né inviati ordini a un broker. I test automatici verificano OAuth, cifratura, demo-only, isolamento utenti, lease, copia, perdita di risposte, fill parziali, rischio e UI tramite risposte controllate. Il prossimo passo esterno è il collaudo con due demo reali e confronto degli esiti anche da cTrader. I test database locali usano SQLite; il collaudo MySQL resta da eseguire.
+**Stato del collaudo:** 203 test backend (1691 assert), 24 test browser e suite Go gateway/agent/integrazione superati; handshake TLS/WebSocket con l'endpoint demo ufficiale verificato senza autenticazione. L'utente deve ancora creare app e conti demo cTrader: non sono stati autenticati conti cTrader né inviati ordini a un broker. I test automatici verificano OAuth, cifratura, demo-only, isolamento utenti, lease, copia, perdita di risposte, fill parziali, rischio e UI tramite risposte controllate. L'integrazione Go usa vere connessioni HTTP/SSE con Laravel simulato: il follower riceve il comando senza un ulteriore upload proprio, poi conferma la ricevuta una sola volta. Il prossimo passo esterno è il collaudo con due demo reali e confronto degli esiti anche da cTrader. I test database locali usano SQLite; il collaudo MySQL resta da eseguire. Il race detector Go non è stato eseguito su questo Windows privo di toolchain CGO/GCC; è previsto nel job CI Linux, la cui esecuzione remota non è verificata.
 
 ## Analisi e architettura
 
@@ -159,14 +212,21 @@ app/
   Jobs/                  ProcessCopyExecution, retry e serializzazione effetti
   Models/                conti, regole, eventi, esecuzioni, posizioni, audit
   Services/              EventIngestor, replay e fanout atomico
+  Services/Billing/      diritti, quote, tre provider e riconciliazione
   Trading/               ExecutionAdapter e PaperAdapter
+  Trading/CTrader/       client WSS, eventi e riconciliazione demo
+  Trading/Terminal/      coordinatore, coda persistente e claim
 database/migrations/     schema e vincoli
 resources/
   js/App.vue             login, cockpit, conti, copia, registro e audit
   js/api.js              fetch, CSRF ed errori
   css/app.css            tema e responsive
   views/app.blade.php    shell HTML
+  terminal/common/      protocollo, journal e IPC loopback degli EA
+  terminal/mt4, mt5/    sorgenti nativi demo
+  terminal/relay/       gateway SSE e agent locale Go, test integrazione
 routes/web.php           endpoint JSON same-origin e sessione
+routes/terminal.php      ingress snapshot, sessione e claim account-scoped
 infra/                   Nginx e PHP produzione
 scripts/e2e-server.mjs   server/worker con SQLite temporaneo isolato
 tests/Feature/           rischio, idempotenza, auth, isolamento, queue
@@ -182,6 +242,8 @@ php artisan test
 npm run build
 npx playwright install chromium
 npm run test:e2e
+go -C resources/terminal/relay test ./...
+go -C resources/terminal/relay vet ./...
 ```
 
 Per il browser test su questo workspace: `$env:PHP_BINARY = 'C:\tools\php\php.exe'`. Il test usa un database SQLite temporaneo, avvia worker e HTTP sulla porta 8011 e non modifica il database di sviluppo. Richiede `.env` con APP_KEY e build frontend già generata. Screenshot in `test-results/`.

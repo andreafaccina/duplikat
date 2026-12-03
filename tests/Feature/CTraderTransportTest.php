@@ -251,6 +251,145 @@ class CTraderTransportTest extends TestCase
         (new DemoClientFactory)->make()->connect();
     }
 
+    public function test_execution_received_during_a_snapshot_is_buffered_even_for_another_account(): void
+    {
+        $event = ['payloadType' => 2126, 'payload' => ['ctidTraderAccountId' => 99, 'executionType' => 3, 'position' => ['positionId' => 71]]];
+        [$client] = $this->client([$this->reply(2101), $event, $this->reply(2125, ['ctidTraderAccountId' => 42, 'position' => []])]);
+        $client->connect();
+
+        $client->request(2124, ['ctidTraderAccountId' => 42], 2125, 'snapshot');
+
+        $this->assertSame([$event], $client->waitForEvents(0));
+        $this->assertSame([], $client->waitForEvents(0));
+    }
+
+    public function test_drain_preserves_execution_and_account_disconnect_events_in_order(): void
+    {
+        [$client, $socket] = $this->client([$this->reply(2101)]);
+        $client->connect();
+        $events = [
+            ['payloadType' => 2126, 'payload' => ['ctidTraderAccountId' => 42, 'executionType' => 3]],
+            ['payloadType' => 2164, 'payload' => ['ctidTraderAccountId' => 42]],
+        ];
+        $socket->responses = $events;
+
+        $client->drain();
+
+        $this->assertSame($events, $client->waitForEvents(0));
+    }
+
+    public function test_wait_returns_a_burst_without_sleeping_or_losing_events_across_batches(): void
+    {
+        [$client, $socket, $time] = $this->client([$this->reply(2101)]);
+        $client->connect();
+        $events = [];
+        for ($position = 1; $position <= 300; $position++) {
+            $events[] = ['payloadType' => 2126, 'payload' => ['ctidTraderAccountId' => 42, 'executionType' => 3, 'position' => ['positionId' => $position]]];
+        }
+        $socket->responses = $events;
+        $received = [];
+
+        while (count($received) < 300) {
+            $received = [...$received, ...$client->waitForEvents(1)];
+        }
+
+        $this->assertSame($events, $received);
+        $this->assertLessThan(0.01, $time->seconds);
+    }
+
+    public function test_event_buffer_overflow_fails_closed_instead_of_silently_discarding_changes(): void
+    {
+        [$client, $socket] = $this->client([$this->reply(2101)]);
+        $client->connect();
+        $socket->responses = array_fill(0, 1025, ['payloadType' => 2126, 'payload' => ['ctidTraderAccountId' => 42, 'executionType' => 3]]);
+
+        try {
+            $client->request(2124, ['ctidTraderAccountId' => 42], 2125, 'overflow');
+            $this->fail('Overflow must require a reconnect and authoritative reconciliation.');
+        } catch (ProtocolException $exception) {
+            $this->assertSame('EVENT_BUFFER_OVERFLOW', $exception->errorCode);
+        }
+
+        $this->assertTrue($socket->closed);
+        $this->assertCount(1024, $client->waitForEvents(0));
+    }
+
+    public function test_account_authorization_is_cached_per_token_and_invalidated_for_disconnected_account(): void
+    {
+        [$client, $socket] = $this->client([
+            $this->reply(2101), $this->reply(2103, ['ctidTraderAccountId' => 42]),
+            $this->reply(2103, ['ctidTraderAccountId' => 99]), $this->reply(2103, ['ctidTraderAccountId' => 42]),
+        ]);
+        $client->connect();
+        $client->request(2102, ['ctidTraderAccountId' => 42, 'accessToken' => 'first-token'], 2103);
+        $client->request(2102, ['ctidTraderAccountId' => 42, 'accessToken' => 'first-token'], 2103);
+        $client->request(2102, ['ctidTraderAccountId' => 99, 'accessToken' => 'first-token'], 2103);
+        $client->request(2102, ['ctidTraderAccountId' => 42, 'accessToken' => 'rotated-token'], 2103);
+        $socket->responses = [['payloadType' => 2164, 'payload' => ['ctidTraderAccountId' => 42]]];
+        $client->drain();
+        $socket->responses = [$this->reply(2103, ['ctidTraderAccountId' => 42])];
+
+        $cached = $client->request(2102, ['ctidTraderAccountId' => 99, 'accessToken' => 'first-token'], 2103);
+        $client->request(2102, ['ctidTraderAccountId' => 42, 'accessToken' => 'rotated-token'], 2103);
+
+        $this->assertSame(['ctidTraderAccountId' => 99], $cached);
+        $this->assertSame([2100, 2102, 2102, 2102, 2102], array_column($socket->sent, 'payloadType'));
+        $this->assertSame([42, 99, 42, 42], array_column(array_column(array_slice($socket->sent, 1), 'payload'), 'ctidTraderAccountId'));
+    }
+
+    public function test_reconnect_does_not_reuse_authorization_from_the_old_socket(): void
+    {
+        [$client, $socket] = $this->client([$this->reply(2101), $this->reply(2103, ['ctidTraderAccountId' => 42])]);
+        $client->connect();
+        $client->request(2102, ['ctidTraderAccountId' => 42, 'accessToken' => 'same-token'], 2103);
+        $client->close();
+        $socket->responses = [$this->reply(2101), $this->reply(2103, ['ctidTraderAccountId' => 42])];
+
+        $client->connect();
+        $client->request(2102, ['ctidTraderAccountId' => 42, 'accessToken' => 'same-token'], 2103);
+
+        $this->assertSame([2100, 2102, 2100, 2102], array_column($socket->sent, 'payloadType'));
+    }
+
+    public function test_own_correlated_execution_does_not_create_a_self_triggered_reconciliation_loop(): void
+    {
+        [$client] = $this->client([$this->reply(2101), $this->reply(2126, ['ctidTraderAccountId' => 42, 'executionType' => 3, 'position' => ['positionId' => 71]])]);
+        $client->connect();
+
+        $client->request(2106, ['ctidTraderAccountId' => 42, 'clientOrderId' => 'copy-1'], 2126, 'copy-1');
+
+        $this->assertSame([], $client->waitForEvents(0));
+    }
+
+    public function test_disconnect_during_an_order_is_buffered_and_keeps_the_order_unknown(): void
+    {
+        $event = ['payloadType' => 2164, 'payload' => ['ctidTraderAccountId' => 42]];
+        [$client, $socket] = $this->client([$this->reply(2101), $event]);
+        $client->connect();
+
+        try {
+            $client->request(2111, ['ctidTraderAccountId' => 42, 'positionId' => 71, 'volume' => 10000], 2126, 'close');
+            $this->fail('A disconnect must not turn a possibly executed close into a known rejection.');
+        } catch (AmbiguousResult $exception) {
+            $this->assertSame('close', $exception->messageId);
+        }
+
+        $this->assertTrue($socket->closed);
+        $this->assertSame([$event], $client->waitForEvents(0));
+    }
+
+    public function test_idle_event_wait_keeps_heartbeats_active_without_a_polling_sleep(): void
+    {
+        [$client, $socket, $time] = $this->client([$this->reply(2101)]);
+        $client->connect();
+
+        $events = $client->waitForEvents(17);
+
+        $this->assertSame([], $events);
+        $this->assertSame([2100, 51, 51], array_column($socket->sent, 'payloadType'));
+        $this->assertSame(17.0, $time->seconds);
+    }
+
     /** @return array{DemoClient, ScriptedCTraderSocket, TransportClock} */
     private function client(array $responses, float $timeout = 3): array
     {

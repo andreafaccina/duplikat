@@ -21,6 +21,8 @@ class TerminalCommand extends Model
 
     protected function casts(): array
     {
-        return ['payload' => 'array', 'magic' => 'integer', 'requested_volume_micros' => 'integer', 'before_volume_micros' => 'integer', 'submitted_at' => 'immutable_datetime', 'expires_at' => 'immutable_datetime', 'finished_at' => 'immutable_datetime'];
+        return ['payload' => 'array', 'magic' => 'integer', 'requested_volume_micros' => 'integer', 'before_volume_micros' => 'integer',
+            'queued_at_ms' => 'integer', 'dispatched_at_ms' => 'integer', 'receipt_at_ms' => 'integer', 'confirmed_at_ms' => 'integer',
+            'submitted_at' => 'immutable_datetime', 'expires_at' => 'immutable_datetime', 'finished_at' => 'immutable_datetime'];
     }
 }

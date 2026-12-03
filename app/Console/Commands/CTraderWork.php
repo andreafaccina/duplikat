@@ -15,7 +15,7 @@ use Throwable;
 
 class CTraderWork extends Command
 {
-    protected $signature = 'ctrader:work {connection : ID del collegamento OAuth demo} {--once : Una sola riconciliazione} {--sleep=2 : Secondi tra le riconciliazioni}';
+    protected $signature = 'ctrader:work {connection : ID del collegamento OAuth demo} {--once : Una sola riconciliazione} {--reconcile-interval= : Secondi tra le riconciliazioni periodiche} {--sleep= : Alias di reconcile-interval per compatibilità}';
 
     protected $description = 'Mantiene il collegamento cTrader demo e copia le posizioni con riconciliazione persistente';
 
@@ -42,26 +42,46 @@ class CTraderWork extends Command
         }
         $client = null;
         $failures = 0;
+        $tokenFingerprint = null;
+        $needsReconciliation = true;
+        $nextReconciliationAt = 0.0;
+        $reconciliationInterval = max(1.0, min(30.0, (float) ($this->option('reconcile-interval') ?? $this->option('sleep') ?? config('ctrader.reconcile_interval_seconds', 15))));
         try {
             while ($running) {
                 try {
                     $leases->renew($connectionId, $owner);
                     $connection->refresh();
                     $token = $oauth->accessToken($connection);
+                    $currentTokenFingerprint = hash('sha256', $token);
+                    if ($client && $tokenFingerprint !== $currentTokenFingerprint) {
+                        $client->close();
+                        $client = null;
+                    }
                     if (! $client) {
                         $client = $factory->make();
                         $client->connect();
+                        $tokenFingerprint = $currentTokenFingerprint;
+                        $needsReconciliation = true;
                     }
-                    $copier->cycle($connection, $client, $token, $owner);
-                    $failures = 0;
-                    if ($this->option('once')) {
-                        $this->info('Riconciliazione demo completata.');
+                    if ($needsReconciliation || $this->monotonicTime() >= $nextReconciliationAt) {
+                        $copier->cycle($connection, $client, $token, $owner);
+                        $needsReconciliation = false;
+                        $nextReconciliationAt = $this->monotonicTime() + $reconciliationInterval;
+                        $failures = 0;
+                        if ($this->option('once')) {
+                            $this->info('Riconciliazione demo completata.');
 
-                        return self::SUCCESS;
+                            return self::SUCCESS;
+                        }
                     }
-                    for ($second = 0; $second < max(1, min(5, (int) $this->option('sleep'))); $second++) {
-                        $client->drain();
-                        Sleep::for(1)->seconds();
+                    $events = $client->waitForEvents(min(1.0, max(0.0, $nextReconciliationAt - $this->monotonicTime())));
+                    foreach ($events as $event) {
+                        if (in_array((int) ($event['payloadType'] ?? 0), [2147, 2148, 2164], true)) {
+                            throw new ProtocolException('ACCOUNT_SESSION_CHANGED');
+                        }
+                    }
+                    if ($events !== []) {
+                        $needsReconciliation = true;
                     }
                 } catch (Throwable $e) {
                     $client?->close();
@@ -86,5 +106,10 @@ class CTraderWork extends Command
         }
 
         return self::SUCCESS;
+    }
+
+    protected function monotonicTime(): float
+    {
+        return hrtime(true) / 1_000_000_000;
     }
 }

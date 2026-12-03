@@ -1,6 +1,6 @@
 # Roadmap funzionale
 
-Questa lista descrive lo stato e le evoluzioni previste. Sono implementati il motore paper e i connettori demo cTrader/MT4/MT5, con collaudo operativo broker ancora necessario. Pagamenti, abbonamenti e ambiente live non sono operativi.
+Questa lista descrive lo stato e le evoluzioni previste. Sono implementati il motore paper, i connettori demo cTrader/MT4/MT5 e il modulo piani/abbonamenti con Stripe, PayPal e Gestpay/Axerve selezionabili dall'amministrazione. Il collaudo operativo con broker e merchant dei provider scelti resta necessario. L'ambiente live di trading non è implementato.
 
 | Priorità | Funzione | Perimetro |
 |---|---|---|
@@ -11,7 +11,7 @@ Questa lista descrive lo stato e le evoluzioni previste. Sono implementati il mo
 | Essenziale | Gestione rischio | Dimensionamento per equity/rischio, margine, esposizione, limiti monetari e controlli su prezzi ed eventi obsoleti |
 | Prima del lancio | Sicurezza utenti | Recupero password, verifica email, MFA e gestione protetta dei segreti broker |
 | Prima del lancio | Monitoraggio | Errori, disconnessioni, notifiche, ritardi ed esecuzioni bloccate; stato esplicito quando i job esauriscono i tentativi |
-| Prima del lancio commerciale | Piani, pagamenti e abbonamenti | Piano gratuito 1 master → 1 follower fino a 60 trade al mese; abbonamenti mensili per superare la soglia o attivare ulteriori conti in copia; configurazione dall'amministrazione |
+| Implementato, da collaudare con Stripe test | Piani, pagamenti e abbonamenti | Free 1 master → 1 follower fino a 60 aperture/mese UTC; catalogo amministrativo, checkout e portale, webhook firmati, diritti e contatori atomici nei tre motori |
 | Prima del lancio | Verifica operativa | Test concorrenti su MySQL, failure injection, backup e ripristino, prove di carico |
 | Commerciale | Amministrazione clienti | Gestione utenti, ruoli e permessi amministrativi |
 | Evoluzione | Reporting e configurazioni avanzate | Storico esportabile, risultati delle operazioni, template, gruppi di conti e filtri per simbolo/orario |
@@ -32,10 +32,10 @@ Questa lista descrive lo stato e le evoluzioni previste. Sono implementati il mo
 - Notifiche di avvicinamento alla soglia gratuita, raggiungimento del limite e problemi di rinnovo.
 - Audit delle modifiche amministrative ai piani e delle variazioni dei diritti dell'utente.
 
-## Dettagli da definire prima dell'implementazione
+## Decisioni applicate e lavoro rimanente
 
-- **Conteggio dei trade:** proposta da confermare: una nuova apertura copiata con successo su un follower vale un trade; chiusure, modifiche, retry, duplicati e ordini rifiutati non consumano la quota. Va definito come trattare le esecuzioni parziali e i piani con più follower.
-- **Periodo mensile:** mese solare e relativo fuso orario per il gratuito oppure altra finestra esplicita; periodo di fatturazione per l'abbonamento e comportamento del contatore durante upgrade/downgrade.
-- **Limite o scadenza:** bloccare le nuove aperture non coperte dal piano, mantenendo consentite le chiusure e la gestione delle posizioni già aperte. Definire un eventuale periodo di tolleranza per i rinnovi non riusciti.
-- **Cambi piano:** definire quando decorrono variazioni di prezzo e limiti, eventuale prorata e gestione dei conti aggiuntivi al downgrade, senza liquidazioni automatiche implicite.
-- **Provider di pagamento:** ancora da scegliere; il requisito commerciale non dipende da uno specifico fornitore.
+- **Conteggio applicato:** ogni apertura su un follower vale un trade. Quota globale per utente; fanout N consuma N aperture. Esito incerto riservato, conferma consumata una volta, rifiuto certo liberato. Chiusure e modifiche non consumano quota; un'apertura parziale confermata vale comunque una sola apertura.
+- **Periodo applicato:** mese solare UTC per il contatore, distinto dall'addebito mensile Stripe. Una conferma tardiva conserva il mese della prenotazione; cambiare piano non azzera il consumo.
+- **Limite o scadenza:** bloccano nuove aperture non coperte; rimangono possibili chiusure e protezioni. Nessuna tolleranza aggiuntiva per pagamenti non riusciti e nessuna liquidazione automatica. Al downgrade soltanto le prime N regole abilitate possono aprire nuove copie.
+- **Catalogo:** modifiche amministrative valgono per i nuovi checkout; gli abbonamenti esistenti conservano snapshot di prezzo e limiti. Restano da implementare cambi fra due piani paid, prorata e rimborsi automatici. Il portale deve escludere questi cambi.
+- **Provider predisposti:** Stripe Checkout/Customer Portal, PayPal Subscriptions e Gestpay/Axerve First/Next con rinnovo pianificato; tutti inizialmente disattivati e ambienti test/sandbox predefiniti. Nessuna chiamata reale effettuata durante lo sviluppo. Restano collaudo merchant, notifiche email e configurazione fiscale/fatture per il mercato di lancio.

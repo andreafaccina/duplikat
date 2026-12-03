@@ -29,6 +29,21 @@ Base URL `/api/v1`. JSON same-origin con cookie di sessione Laravel. Non è un'A
 | DELETE | `/terminals/{id}` | Revoca; non liquida le posizioni broker |
 | GET | `/terminals/download/{platform}` | Sorgenti `mt4`, `mt5` oppure include `common` |
 | POST | `/terminal-commands/{id}/retry` | Rivalutazione di close/amend rejected; mai open/unknown |
+| GET | `/billing` | Piano effettivo, consumi UTC, catalogo, abbonamento, fatture e checkout pendente del proprietario |
+| POST | `/billing/checkout` | provider, plan_id e idempotency_key UUID; prezzo e cliente risolti sul server; restituisce URL ospitato controllato |
+| POST | `/billing/portal` | Portale del solo cliente Stripe associato all'utente autenticato |
+| POST | `/billing/subscription/cancel` | Disdetta del rinnovo PayPal/Axerve dell'utente; conserva copertura già pagata |
+| GET | `/admin/billing-plans` | Catalogo amministrativo; richiede is_admin |
+| POST | `/admin/billing-plans` | Nuovo piano mensile con prezzo/valuta/limiti/price Stripe e audit |
+| PATCH | `/admin/billing-plans/{id}` | Modifica del catalogo per nuovi acquisti; snapshot paid esistenti invariati |
+| GET | `/admin/billing-providers` | Stato attivo/configurato e capacità dei tre provider; richiede is_admin |
+| PATCH | `/admin/billing-providers/{code}` | enabled boolean per stripe/paypal/bancasella; audit e nessuna credenziale nel payload |
+
+Il webhook `POST /api/billing/stripe/webhook` è nel gruppo API separato dalla CSRF browser e richiede firma Stripe valida sul corpo originale. Non usa la sessione dell'utente. Dedupe tramite event ID/hash e sincronizzazione protetta da versione impediscono riattivazioni da notifiche vecchie. Le rotte checkout e portal restano protette da sessione, CSRF e limite 10 richieste/minuto per utente. Nessun campo client determina prezzo, customer provider o privilegi amministrativi. Il successo del browser non è una conferma di pagamento.
+
+`POST /api/billing/paypal/webhook` verifica i transmission header mediante l'API PayPal configurata e riconcilia abbonamento/transazioni del merchant. `GET|POST /api/billing/axerve/callback` usa il paymentID soltanto per individuare una richiesta locale e leggere il risultato canonico Axerve; status e token inviati dal browser non concedono diritti. Entrambi continuano a elaborare esiti di abbonamenti esistenti quando il provider viene disattivato per nuovi acquisti.
+
+Per Banca Sella il checkout richiede inoltre `consent_recurring=true`, `consent_amount_cents` e `consent_currency`. Importo e valuta client sono confronti con il prezzo mostrato, mai la fonte dell'importo addebitato; un cambiamento del prezzo richiede un nuovo consenso. Il checkout pendente espone uno snapshot pubblico del prezzo originale. Il lock proprietario e la guardia condivisa bloccano acquisti presso altri provider mentre un checkout o un rinnovo precedente ha esito incerto, anche dopo disdetta o scadenza locale.
 
 ### Ingress degli EA
 
@@ -37,6 +52,14 @@ Base URL `/api/v1`. JSON same-origin con cookie di sessione Laravel. Non è un'A
 Lo snapshot JSON contiene session_id, sequence, observed_at UTC in millisecondi, account, symbols, positions, receipts e continuity_ok. Le posizioni espongono position_ref stabile, ticket corrente, simbolo/lato, volume_micros, opened_at UTC, stop_loss/take_profit come stringhe decimali, magic e comment. Le ricevute contengono UUID del comando, status filled/rejected/unknown, ticket e volume effettivamente eseguito. Valori numerici vengono normalizzati prima dei confronti di replay e identità.
 
 Risposta text/plain: `OK|sequence|ack_command_uuid` seguito da newline e `NONE` oppure `COMMAND|uuid|kind|symbol|side|volume_micros|ticket|stop_loss|take_profit|magic|issued_at_ms|expires_at_ms`. Massimo un comando per scambio. Un replay identico restituisce la risposta precedente; lo stesso sequence con corpo differente produce 409. Ricevute di comandi già consegnati vengono confermate anche se superseduti/rivalutati, senza riaprire i loro stati terminali. Stato di consegna committato prima della risposta HTTP.
+
+Il percorso streaming usa inoltre `POST /api/terminal/v1/session` e `POST /api/terminal/v1/claim`, con lo stesso bearer e body `{ "session_id": "..." }`. La sessione deve coincidere con quella stabilita dallo snapshot e il lease deve essere valido. L'autorizzazione della stream non rinnova il lease. Session restituisce 200; claim riconcilia la configurazione corrente sotto lock e restituisce 204 oppure la sola riga `COMMAND|...`. Non consegna un secondo comando finché un precedente dispatched/unknown non è risolto. Le chiusure hanno precedenza sulle aperture.
+
+Exchange/session/claim espongono al gateway `X-Duplikat-Scope` (HMAC opaco del proprietario), `X-Duplikat-Link` e `X-Duplikat-Pending` (link con comandi in coda dello stesso proprietario). Il gateway ricava l'identità soltanto da queste risposte Laravel e nasconde tali header al client esterno. Gli snapshot passano da `POST /exchange` del gateway; `GET /stream`, con Authorization e `X-Duplikat-Session`, mantiene una SSE autenticata con eventi `command`. Nessuna credenziale in URL o query. Limiti applicativi: 600 exchange/minuto per token e 600 richieste control/minuto per token; un gateway condiviso non esaurisce un limite globale per IP.
+
+L'IPC locale dell'EA usa `POST http://127.0.0.1:8091/exchange`. Lo stesso snapshot viene conservato finché arriva `REPLY\nOK|...`; `WAIT` indica attesa asincrona, `PUSH\nCOMMAND|...` non avanza la sequenza. `X-Duplikat-Poll: 1` consente di ricevere push senza upload, con session_id/sequence; `X-Duplikat-Receipt-Pending: 1` impedisce push mentre una ricevuta attende ACK. Replay identici vengono deduplicati nel relay e nel ledger, oltre al journal nativo prima del broker.
+
+`GET /api/v1/terminals` include nei comandi `queue_wait_ms` (creazione coda → consegna) e `confirmation_ms` (consegna → evidenza autorevole di esecuzione). Null significa misura non disponibile. I quattro timestamp epoch-ms usano l'orologio server; non misurano il tempo trascorso prima dell'arrivo dello snapshot master né la sola latenza del broker.
 
 Tutte le rotte tranne login/register richiedono sessione autenticata. Endpoint JSON: 401 non autenticato, 404 risorsa inesistente o altrui, 409 UUID già usato con payload differente, 419 CSRF/sessione scaduta, 422 validazione, 429 throttling. Limiti: login 10/min per IP e 5/min per email, registrazione 10/ora per IP, API autenticata 180/min per utente. In produzione usare cache condivisa e configurare trusted proxy esplicitamente.
 

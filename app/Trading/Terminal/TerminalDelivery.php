@@ -1,0 +1,60 @@
+<?php
+
+namespace App\Trading\Terminal;
+
+use App\Models\AuditEntry;
+use App\Models\TerminalCommand;
+use App\Models\TerminalLink;
+use App\Services\Billing\Entitlements;
+
+class TerminalDelivery
+{
+    public function __construct(private Entitlements $entitlements) {}
+
+    /** Caller holds the owner and link row locks; dispatch is committed before the command leaves Laravel. */
+    public function claim(TerminalLink $link): ?string
+    {
+        $link->loadMissing(['snapshot', 'account']);
+        if ($link->status !== 'online' || ! $link->lease_expires_at?->isFuture() || ! $link->last_seen_at?->gt(now()->subSeconds(15))
+            || $link->account->mode !== 'terminal_demo' || ! $link->snapshot?->continuity_ok
+            || ! $link->snapshot->observed_at->gt(now()->subSeconds(30)) || ! $link->snapshot->account_state['connected'] || ! $link->snapshot->account_state['trade_allowed']) {
+            return null;
+        }
+        if (TerminalCommand::where('terminal_link_id', $link->id)->whereIn('status', ['dispatched', 'unknown'])->exists()) {
+            return null;
+        }
+        $command = TerminalCommand::where('terminal_link_id', $link->id)->where('status', 'queued')
+            ->orderByRaw("CASE kind WHEN 'close' THEN 0 WHEN 'amend' THEN 1 ELSE 2 END")->orderBy('id')->first();
+        if (! $command) {
+            return null;
+        }
+        if ($command->kind === 'open' && ($reason = $this->entitlements->reserve($link->user_id, $command->copy->copy_rule_id, 'terminal:copy:'.$command->terminal_copy_id.':open'))) {
+            $command->update(['status' => 'cancelled', 'finished_at' => now(), 'error_code' => $reason]);
+            $command->copy->update(['status' => 'ignored']);
+            AuditEntry::create(['user_id' => $link->user_id, 'action' => 'terminal.copy_ignored', 'context' => ['copy_id' => $command->terminal_copy_id, 'reason' => $reason]]);
+
+            return null;
+        }
+        $issued = now()->getTimestampMs();
+        $expires = now()->addSeconds(10);
+        $command->update(['status' => 'dispatched', 'submitted_at' => now(), 'dispatched_at_ms' => $issued, 'expires_at' => $expires]);
+        $payload = $command->payload;
+
+        return implode('|', ['COMMAND', $command->command_id, $command->kind, $payload['symbol'], $payload['side'], $command->requested_volume_micros,
+            $payload['ticket'] ?? '0', $payload['stop_loss'], $payload['take_profit'], $payload['magic'], $issued, $expires->getTimestampMs()]);
+    }
+
+    /** @return array<string, string> */
+    public function headers(TerminalLink $link): array
+    {
+        $pending = TerminalCommand::where('user_id', $link->user_id)->where('status', 'queued')->distinct()->pluck('terminal_link_id');
+
+        return [
+            'Content-Type' => 'text/plain; charset=UTF-8',
+            'Cache-Control' => 'no-store',
+            'X-Duplikat-Scope' => hash_hmac('sha256', 'terminal-owner:'.$link->user_id, (string) config('app.key')),
+            'X-Duplikat-Link' => (string) $link->id,
+            'X-Duplikat-Pending' => $pending->implode(','),
+        ];
+    }
+}

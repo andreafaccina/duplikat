@@ -2,6 +2,8 @@
 
 namespace Tests\Feature;
 
+use App\Models\BillingPlan;
+use App\Models\BillingUsagePeriod;
 use App\Models\CopyRule;
 use App\Models\TerminalCommand;
 use App\Models\TerminalLink;
@@ -70,6 +72,163 @@ class TerminalBridgeTest extends TestCase
     private function receipt(array $fields, string $status = 'filled'): array
     {
         return ['command_id' => $fields[1], 'status' => $status, 'ticket' => $fields[2] === 'open' ? '9001' : $fields[6], 'volume_micros' => (int) $fields[5], 'error_code' => null];
+    }
+
+    public function test_billing_blocks_new_terminal_openings_but_allows_closes_without_refunding_usage(): void
+    {
+        [$master, $follower] = $this->scenario();
+        BillingPlan::where('code', 'free')->update(['monthly_trade_limit' => 1]);
+        $open = $this->deliverOpen($master, $follower);
+        $position = $this->followerPosition($open);
+        $this->snapshot($follower, [$position], [$this->receipt($open)])->assertOk();
+        $second = $this->position(['position_ref' => 'second-source', 'ticket' => '7002']);
+        $this->snapshot($master, [$this->position(), $second])->assertOk();
+
+        $this->snapshot($follower, [$position])->assertOk()->assertSeeText('NONE');
+
+        $this->assertDatabaseHas('terminal_commands', ['status' => 'cancelled', 'error_code' => 'billing_trade_limit']);
+        $this->assertSame(1, BillingUsagePeriod::sole()->consumed_count);
+        $this->snapshot($master)->assertOk();
+        $reply = $this->snapshot($follower, [$position])->assertOk();
+        $close = explode('|', explode("\n", $reply->getContent())[1]);
+        $this->assertSame('close', $close[2]);
+        $this->snapshot($follower, [], [$this->receipt($close)])->assertOk();
+        $this->assertSame(1, BillingUsagePeriod::sole()->consumed_count);
+        $this->assertSame(0, BillingUsagePeriod::sole()->reserved_count);
+    }
+
+    public function test_unknown_terminal_result_reserves_quota_and_a_known_refusal_releases_it(): void
+    {
+        [$master, $follower] = $this->scenario();
+        BillingPlan::where('code', 'free')->update(['monthly_trade_limit' => 1]);
+        $open = $this->deliverOpen($master, $follower);
+        $this->snapshot($follower, [], [$this->receipt($open, 'unknown')])->assertOk();
+        $this->assertSame(1, BillingUsagePeriod::sole()->reserved_count);
+        $this->assertSame(0, BillingUsagePeriod::sole()->consumed_count);
+        $this->snapshot($master, [$this->position(), $this->position(['position_ref' => 'second-source', 'ticket' => '7002'])])->assertOk();
+
+        $reply = $this->snapshot($follower, [], [$this->receipt($open, 'rejected')])->assertOk();
+
+        $next = explode('|', explode("\n", $reply->getContent())[1]);
+        $this->assertSame('open', $next[2]);
+        $this->assertNotSame($open[1], $next[1]);
+        $this->assertSame(1, BillingUsagePeriod::sole()->reserved_count);
+        $this->snapshot($follower, [$this->followerPosition($next)], [$this->receipt($next)])->assertOk();
+        $this->assertSame(0, BillingUsagePeriod::sole()->reserved_count);
+        $this->assertSame(1, BillingUsagePeriod::sole()->consumed_count);
+    }
+
+    public function test_stream_claim_delivers_without_a_new_follower_snapshot_and_records_server_times(): void
+    {
+        [$master, $follower] = $this->scenario();
+        $session = ['session_id' => 'session_terminal_'.$follower['link']['id']];
+        $metadata = $this->withToken($follower['token'])->postJson('/api/terminal/v1/session', $session)->assertOk();
+        $source = $this->snapshot($master, [$this->position()])->assertOk();
+        $this->assertSame($source->headers->get('X-Duplikat-Scope'), $metadata->headers->get('X-Duplikat-Scope'));
+        $this->assertSame((string) $follower['link']['id'], $source->headers->get('X-Duplikat-Pending'));
+        $queued = TerminalCommand::where('status', 'queued')->sole();
+        $this->travel(125)->milliseconds();
+
+        $delivered = $this->withToken($follower['token'])->postJson('/api/terminal/v1/claim', $session)->assertOk();
+
+        $fields = explode('|', $delivered->getContent());
+        $this->assertSame('COMMAND', $fields[0]);
+        $this->assertSame($queued->command_id, $fields[1]);
+        $this->assertSame(125, $queued->fresh()->dispatched_at_ms - $queued->queued_at_ms);
+        $this->withToken($follower['token'])->postJson('/api/terminal/v1/claim', $session)->assertNoContent();
+        $this->travel(175)->milliseconds();
+        $this->snapshot($follower, [$this->followerPosition($fields)], [$this->receipt($fields)])->assertOk();
+        $command = $queued->fresh();
+        $this->assertSame('filled', $command->status);
+        $this->assertSame(175, $command->confirmed_at_ms - $command->dispatched_at_ms);
+        $this->assertSame($command->confirmed_at_ms, $command->receipt_at_ms);
+        $this->getJson('/api/v1/terminals')->assertOk()->assertJsonPath('commands.0.queue_wait_ms', 125)->assertJsonPath('commands.0.confirmation_ms', 175);
+    }
+
+    public function test_burst_waits_for_previous_result_and_preserves_queued_command_identity(): void
+    {
+        [$master, $follower] = $this->scenario();
+        $first = $this->position();
+        $second = $this->position(['position_ref' => 'source-2', 'ticket' => '7002']);
+        $this->snapshot($master, [$first, $second])->assertOk();
+        $queued = TerminalCommand::where('status', 'queued')->orderBy('id')->get();
+        $this->assertCount(2, $queued);
+        $this->snapshot($master, [$first, $second])->assertOk();
+        $this->assertSame($queued->pluck('command_id')->all(), TerminalCommand::where('status', 'queued')->orderBy('id')->pluck('command_id')->all());
+        $open = explode('|', explode("\n", $this->snapshot($follower)->assertOk()->getContent())[1]);
+        $third = $this->position(['position_ref' => 'source-3', 'ticket' => '7003']);
+        $this->snapshot($master, [$first, $second, $third])->assertOk();
+        $this->assertSame(2, TerminalCommand::where('status', 'queued')->count());
+        $this->assertDatabaseMissing('terminal_copies', ['status' => 'ignored']);
+        $this->snapshot($follower)->assertOk()->assertSeeText('NONE');
+
+        $reply = $this->snapshot($follower, [$this->followerPosition($open)], [$this->receipt($open)])->assertOk();
+
+        $next = explode('|', explode("\n", $reply->getContent())[1]);
+        $this->assertSame($queued[1]->command_id, $next[1]);
+        $this->assertSame('open', $next[2]);
+        $this->assertSame(1, TerminalCommand::where('status', 'queued')->count());
+    }
+
+    public function test_dispatched_volume_is_reserved_and_unknown_result_does_not_permanently_ignore_next_source(): void
+    {
+        [$master, $follower] = $this->scenario();
+        TerminalLink::findOrFail($follower['link']['id'])->account->update(['max_exposure_micros' => 100000]);
+        $open = $this->deliverOpen($master, $follower);
+        $second = $this->position(['position_ref' => 'source-2', 'ticket' => '7002']);
+        $third = $this->position(['position_ref' => 'source-3', 'ticket' => '7003']);
+        $this->snapshot($master, [$this->position(), $second, $third])->assertOk();
+        $this->assertSame(1, TerminalCommand::where('status', 'queued')->count());
+        $this->assertDatabaseHas('terminal_copies', ['source_position_ref' => 'source-3', 'status' => 'ignored']);
+        $this->snapshot($follower, [], [$this->receipt($open, 'unknown')])->assertOk();
+        $this->assertDatabaseHas('terminal_copies', ['source_position_ref' => 'source-2', 'status' => 'observing']);
+        $this->assertSame(0, TerminalCommand::where('status', 'queued')->count());
+
+        $reply = $this->snapshot($follower, [$this->followerPosition($open)])->assertOk();
+
+        $this->assertStringContainsString('COMMAND|', $reply->getContent());
+        $this->assertDatabaseHas('terminal_copies', ['source_position_ref' => 'source-2', 'status' => 'observing']);
+    }
+
+    public function test_stream_claim_replans_queued_commands_after_global_pause(): void
+    {
+        [$master, $follower] = $this->scenario();
+        $this->snapshot($master, [$this->position()])->assertOk();
+        $queued = TerminalCommand::where('status', 'queued')->sole();
+        $this->putJson('/api/v1/copy-pause', ['paused' => true])->assertOk();
+
+        $this->withToken($follower['token'])->postJson('/api/terminal/v1/claim', ['session_id' => 'session_terminal_'.$follower['link']['id']])->assertNoContent();
+
+        $this->assertSame('cancelled', $queued->fresh()->status);
+        $this->assertNull($queued->fresh()->submitted_at);
+    }
+
+    public function test_queued_open_is_cancelled_when_master_position_disappears_before_delivery(): void
+    {
+        [$master, $follower] = $this->scenario();
+        $this->snapshot($master, [$this->position()])->assertOk();
+        $queued = TerminalCommand::where('status', 'queued')->sole();
+
+        $this->snapshot($master)->assertOk();
+
+        $this->withToken($follower['token'])->postJson('/api/terminal/v1/claim', ['session_id' => 'session_terminal_'.$follower['link']['id']])->assertNoContent();
+        $this->assertSame('cancelled', $queued->fresh()->status);
+        $this->assertNull($queued->fresh()->submitted_at);
+    }
+
+    public function test_lost_stream_delivery_expires_as_unknown_and_is_not_claimed_again(): void
+    {
+        [$master, $follower] = $this->scenario();
+        $open = $this->deliverOpen($master, $follower);
+        $command = TerminalCommand::where('command_id', $open[1])->sole();
+        $this->travel(11)->seconds();
+
+        $this->withToken($follower['token'])->postJson('/api/terminal/v1/claim', ['session_id' => 'session_terminal_'.$follower['link']['id']])->assertNoContent();
+
+        $this->assertSame('unknown', $command->fresh()->status);
+        $this->assertSame('receipt_missing', $command->fresh()->error_code);
+        $this->assertSame($command->dispatched_at_ms, $command->fresh()->dispatched_at_ms);
+        $this->assertSame(1, TerminalCommand::count());
     }
 
     public function test_mt4_to_mt5_open_is_delivered_once_and_lost_receipt_is_reconciled(): void

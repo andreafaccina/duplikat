@@ -13,7 +13,9 @@ Duplikat riprende il modello mentale account → master/follower → impostazion
 | Registro | Esiti pending/simulated/rejected, motivi e paginazione cursor |
 | Audit | Configurazioni ed eventi accettati, paginazione cursor |
 | cTrader demo | Stato configurazione server, OAuth, import demo, heartbeat, copie broker, comandi e rivalutazione dei soli close/amend rifiutati |
-| MT4 / MT5 demo | Pairing, token monouso, sorgenti EA/include, snapshot recenti, copie, comandi, revoca/rotazione e rivalutazione dei rifiuti noti |
+| MT4 / MT5 demo | Pairing, token monouso, sorgenti EA/include, snapshot recenti, copie, comandi, tempi coda/conferma, revoca/rotazione e rivalutazione dei rifiuti noti |
+| Abbonamento | Piano effettivo, coppie incluse, quota UTC e prenotazioni, provider disponibili, consenso Axerve, checkout, disdetta/portale e pagamenti |
+| Amministrazione piani | Catalogo mensile, prezzi/valuta/limiti, riferimenti Stripe/PayPal e abilitazione Axerve; interruttori provider separati; visibile solo is_admin, autorizzazione anche server |
 
 I token EA esistono soltanto nello stato in memoria del drawer e vengono cancellati alla chiusura, navigazione o logout: non usano localStorage/sessionStorage. Le regole MT4/MT5 possono collegare due terminal_demo anche su piattaforme diverse; terminal_pending resta escluso finché non arriva uno snapshot valido. L'operatore installa un EA per conto sui propri terminali, che devono rimanere attivi. Il simulatore del cockpit resta esclusivamente paper.
 

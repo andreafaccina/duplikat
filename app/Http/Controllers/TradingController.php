@@ -11,6 +11,7 @@ use App\Models\TerminalLink;
 use App\Models\TradeEvent;
 use App\Models\TradingAccount;
 use App\Models\User;
+use App\Services\Billing\Entitlements;
 use App\Services\EventIngestor;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -94,14 +95,14 @@ class TradingController extends Controller
         });
     }
 
-    public function createRule(Request $r)
+    public function createRule(Request $r, Entitlements $entitlements)
     {
         $data = $r->validate([
             'master_account_id' => 'required|integer', 'follower_account_id' => 'required|integer|different:master_account_id',
             'multiplier_bps' => 'required|integer|min:1|max:100000',
             'symbols' => 'required|array|min:1|max:2', 'symbols.*' => ['required', 'distinct', Rule::in(['EURUSD', 'GBPUSD'])],
         ]);
-        $rule = $this->mutate($r, function () use ($r, $data) {
+        $rule = $this->mutate($r, function () use ($r, $data, $entitlements) {
             $accounts = [];
             foreach (['master_account_id', 'follower_account_id'] as $key) {
                 $accounts[] = TradingAccount::where('user_id', $r->user()->id)->findOrFail($data[$key]);
@@ -116,6 +117,9 @@ class TradingController extends Controller
             if (TradeEvent::where('master_account_id', $data['follower_account_id'])->exists()) {
                 $this->invalid('Un conto con eventi master non può diventare follower.');
             }
+            if (! $entitlements->canEnableRule($r->user()->id)) {
+                throw ValidationException::withMessages(['plan' => 'Il piano non consente altre coppie master/follower attive. Disattiva una regola o cambia piano.']);
+            }
             $rule = CopyRule::create([...$data, 'user_id' => $r->user()->id]);
             $this->audit($r, 'rule.created', ['rule_id' => $rule->id]);
 
@@ -125,15 +129,18 @@ class TradingController extends Controller
         return response()->json($rule, 201);
     }
 
-    public function updateRule(Request $r, int $id)
+    public function updateRule(Request $r, int $id, Entitlements $entitlements)
     {
         $data = $r->validate([
             'enabled' => 'sometimes|required|boolean', 'multiplier_bps' => 'sometimes|required|integer|min:1|max:100000',
             'symbols' => 'sometimes|required|array|min:1|max:2', 'symbols.*' => ['required', 'distinct', Rule::in(['EURUSD', 'GBPUSD'])],
         ]);
 
-        return $this->mutate($r, function () use ($r, $id, $data) {
+        return $this->mutate($r, function () use ($r, $id, $data, $entitlements) {
             $rule = CopyRule::where('user_id', $r->user()->id)->findOrFail($id);
+            if (($data['enabled'] ?? false) && ! $rule->enabled && ! $entitlements->canEnableRule($r->user()->id, $rule->id)) {
+                throw ValidationException::withMessages(['plan' => 'Il piano non consente altre coppie master/follower attive. Disattiva una regola o cambia piano.']);
+            }
             if (($data['enabled'] ?? null) !== false || isset($data['symbols']) || isset($data['multiplier_bps'])) {
                 $this->validateCopyEnvironment(TradingAccount::findOrFail($rule->master_account_id), TradingAccount::findOrFail($rule->follower_account_id), $data['symbols'] ?? $rule->symbols);
             }

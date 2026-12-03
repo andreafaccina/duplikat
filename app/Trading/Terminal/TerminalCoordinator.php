@@ -8,17 +8,23 @@ use App\Models\TerminalCommand;
 use App\Models\TerminalCopy;
 use App\Models\TerminalLink;
 use App\Models\User;
+use App\Services\Billing\Entitlements;
 use Brick\Math\BigDecimal;
 use Brick\Math\BigInteger;
 use Illuminate\Support\Str;
 
 class TerminalCoordinator
 {
+    public function __construct(private Entitlements $entitlements) {}
+
+    /** @var list<int> */
+    private array $plannedCommands = [];
+
     /** Caller holds the owner row lock. No broker calls occur inside this transaction. */
     public function reconcile(int $userId): void
     {
+        $this->plannedCommands = [];
         $links = TerminalLink::where('user_id', $userId)->with(['account', 'snapshot'])->get()->keyBy('trading_account_id');
-        TerminalCommand::where('user_id', $userId)->where('status', 'queued')->update(['status' => 'cancelled', 'finished_at' => now()]);
         TerminalCommand::where('user_id', $userId)->where('status', 'dispatched')->where('expires_at', '<', now())
             ->update(['status' => 'unknown', 'error_code' => 'receipt_missing']);
         foreach (TerminalCommand::where('user_id', $userId)->whereIn('status', ['dispatched', 'unknown'])->with('copy.rule')->get() as $command) {
@@ -107,10 +113,14 @@ class TerminalCoordinator
 
                     continue;
                 }
-                $uncertain = TerminalCommand::where('terminal_link_id', $follower->id)->whereIn('status', ['dispatched', 'unknown'])->exists();
-                $reserved = TerminalCommand::where('terminal_link_id', $follower->id)->where('kind', 'open')->where('status', 'queued')->sum('requested_volume_micros');
-                if ($uncertain || collect($follower->snapshot->positions)->sum('volume_micros') + $reserved + $volume > $follower->account->max_exposure_micros) {
-                    $this->ignore($copy, $uncertain ? 'uncertain_execution' : 'max_exposure_exceeded');
+                if (TerminalCommand::where('terminal_link_id', $follower->id)->where('status', 'unknown')->exists()) {
+                    continue;
+                }
+                $reserved = TerminalCommand::where('terminal_link_id', $follower->id)->where('kind', 'open')
+                    ->where(fn ($query) => $query->where('status', 'dispatched')->orWhere(fn ($queued) => $queued->where('status', 'queued')->whereIn('id', $this->plannedCommands)))
+                    ->sum('requested_volume_micros');
+                if (collect($follower->snapshot->positions)->sum('volume_micros') + $reserved + $volume > $follower->account->max_exposure_micros) {
+                    $this->ignore($copy, 'max_exposure_exceeded');
 
                     continue;
                 }
@@ -118,6 +128,8 @@ class TerminalCoordinator
                 $this->queue($copy, $follower, 'open', $volume, ['symbol' => $source['symbol'], 'side' => $source['side'], 'ticket' => '0', 'stop_loss' => $source['stop_loss'], 'take_profit' => $source['take_profit'], 'magic' => 0]);
             }
         }
+        TerminalCommand::where('user_id', $userId)->where('status', 'queued')->whereNotIn('id', $this->plannedCommands)
+            ->update(['status' => 'cancelled', 'finished_at' => now()]);
     }
 
     private function manage(CopyRule $rule, TerminalCopy $copy, ?array $source, TerminalLink $follower): void
@@ -177,6 +189,17 @@ class TerminalCoordinator
 
     private function queue(TerminalCopy $copy, TerminalLink $link, string $kind, int $volume, array $payload): void
     {
+        $queued = TerminalCommand::where('terminal_copy_id', $copy->id)->where('kind', $kind)->where('status', 'queued')->first();
+        $comparison = $queued?->payload;
+        if ($kind === 'open' && $comparison) {
+            $comparison['magic'] = 0;
+        }
+        if ($queued && $comparison === $payload && $queued->requested_volume_micros === $volume && $queued->before_volume_micros === $copy->follower_volume_micros) {
+            $this->plannedCommands[] = $queued->id;
+
+            return;
+        }
+        $queued?->update(['status' => 'cancelled', 'finished_at' => now()]);
         $prior = TerminalCommand::where('terminal_copy_id', $copy->id)->where('kind', $kind)->where('status', '!=', 'cancelled')->latest('id')->first();
         if ($prior?->status === 'rejected' && $prior->payload === $payload && $prior->requested_volume_micros === $volume) {
             return;
@@ -184,8 +207,9 @@ class TerminalCoordinator
         $command = TerminalCommand::create([
             'user_id' => $copy->user_id, 'terminal_link_id' => $link->id, 'terminal_copy_id' => $copy->id,
             'command_id' => (string) Str::uuid(), 'kind' => $kind, 'payload' => $payload, 'status' => 'queued',
-            'requested_volume_micros' => $volume, 'before_volume_micros' => $copy->follower_volume_micros,
+            'requested_volume_micros' => $volume, 'before_volume_micros' => $copy->follower_volume_micros, 'queued_at_ms' => now()->getTimestampMs(),
         ]);
+        $this->plannedCommands[] = $command->id;
         if ($kind === 'open') {
             abort_if($command->id > 1147483647, 503, 'Spazio identificativi EA esaurito.');
             $magic = 1000000000 + $command->id;
@@ -228,7 +252,7 @@ class TerminalCoordinator
 
     private function pending(TerminalCopy $copy): bool
     {
-        return TerminalCommand::where('terminal_copy_id', $copy->id)->whereIn('status', ['queued', 'dispatched', 'unknown'])->exists();
+        return TerminalCommand::where('terminal_copy_id', $copy->id)->whereIn('status', ['dispatched', 'unknown'])->exists();
     }
 
     private function fresh(?TerminalLink $link): bool
@@ -239,7 +263,10 @@ class TerminalCoordinator
 
     private function filled(TerminalCommand $command): void
     {
-        $command->update(['status' => 'filled', 'finished_at' => now(), 'error_code' => null]);
+        $command->update(['status' => 'filled', 'finished_at' => now(), 'confirmed_at_ms' => $command->confirmed_at_ms ?? now()->getTimestampMs(), 'error_code' => null]);
+        if ($command->kind === 'open') {
+            $this->entitlements->consume($command->user_id, 'terminal:copy:'.$command->terminal_copy_id.':open');
+        }
     }
 
     private function ignore(TerminalCopy $copy, string $reason): void

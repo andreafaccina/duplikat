@@ -1,6 +1,9 @@
 <?php
 
 use App\Http\Controllers\AuthController;
+use App\Http\Controllers\BillingController;
+use App\Http\Controllers\BillingPlanController;
+use App\Http\Controllers\BillingProviderController;
 use App\Http\Controllers\CTraderController;
 use App\Http\Controllers\TerminalController;
 use App\Http\Controllers\TradingController;
@@ -15,6 +18,15 @@ Route::prefix('api/v1')->group(function () {
     Route::post('/register', [AuthController::class, 'register'])->middleware('throttle:registration');
     Route::post('/login', [AuthController::class, 'login'])->middleware('throttle:login');
     Route::middleware(['auth', 'throttle:trading-api'])->group(function () {
+        Route::get('/billing', [BillingController::class, 'index']);
+        Route::post('/billing/checkout', [BillingController::class, 'checkout'])->middleware('throttle:billing-checkout');
+        Route::post('/billing/portal', [BillingController::class, 'portal'])->middleware('throttle:billing-checkout');
+        Route::post('/billing/subscription/cancel', [BillingController::class, 'cancel'])->middleware('throttle:billing-checkout');
+        Route::get('/admin/billing-providers', [BillingProviderController::class, 'index']);
+        Route::patch('/admin/billing-providers/{code}', [BillingProviderController::class, 'update'])->whereIn('code', ['stripe', 'paypal', 'bancasella']);
+        Route::get('/admin/billing-plans', [BillingPlanController::class, 'index']);
+        Route::post('/admin/billing-plans', [BillingPlanController::class, 'store']);
+        Route::patch('/admin/billing-plans/{id}', [BillingPlanController::class, 'update'])->whereNumber('id');
         Route::get('/terminals', [TerminalController::class, 'index']);
         Route::post('/terminals', [TerminalController::class, 'store']);
         Route::post('/terminals/{id}/rotate', [TerminalController::class, 'rotate'])->whereNumber('id');

@@ -8,9 +8,12 @@ use App\Models\PaperPosition;
 use App\Models\TradeEvent;
 use App\Models\TradingAccount;
 use App\Models\User;
+use App\Services\Billing\Entitlements;
 
 class PaperAdapter implements ExecutionAdapter
 {
+    public function __construct(private Entitlements $entitlements) {}
+
     public function execute(CopyExecution $execution, TradeEvent $event, CopyRule $rule, TradingAccount $follower, User $owner): bool
     {
         $positionQuery = PaperPosition::where('copy_rule_id', $rule->id)->where('position_ref', $event->position_ref);
@@ -60,11 +63,16 @@ class PaperAdapter implements ExecutionAdapter
         if ($exposure + $volume > $follower->max_exposure_micros) {
             return $this->reject($execution, 'max_exposure_exceeded');
         }
+        $reference = 'paper:execution:'.$execution->id;
+        if ($reason = $this->entitlements->reserve($owner->id, $rule->id, $reference)) {
+            return $this->reject($execution, $reason);
+        }
         PaperPosition::create([
             'user_id' => $owner->id, 'copy_rule_id' => $rule->id, 'follower_account_id' => $follower->id,
             'position_ref' => $event->position_ref, 'symbol' => $event->symbol, 'side' => $event->side, 'volume_micros' => $volume,
         ]);
         $this->complete($execution, $volume);
+        $this->entitlements->consume($owner->id, $reference);
 
         return true;
     }

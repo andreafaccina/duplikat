@@ -8,6 +8,8 @@
 input string DuplikatUrl = "https://your-duplikat.example";
 input string AgentToken = "";
 input bool AllowLocalHttp = false;
+input bool UseLocalRelay = false;
+input string LocalRelayUrl = "http://127.0.0.1:8091";
 input int DeviationPoints = 20;
 input int MaxQuoteAgeSeconds = 20;
 
@@ -478,7 +480,9 @@ int OnInit()
    }
    if(!BridgeInitialize(DuplikatUrl, AgentToken, AllowLocalHttp, "mt5-" + IntegerToString(CapturedLogin) + "-" + CapturedServer))
       return INIT_FAILED;
-   if(!EventSetTimer(2))
+   if(UseLocalRelay && !BridgeEnableLocalRelay(LocalRelayUrl,false))
+      return INIT_FAILED;
+   if(UseLocalRelay ? !EventSetMillisecondTimer(50) : !EventSetTimer(2))
    {
       BridgeShutdown();
       return INIT_FAILED;
@@ -489,6 +493,11 @@ int OnInit()
 void OnTimer()
 {
    BridgePoll();
+}
+
+void OnTradeTransaction(const MqlTradeTransaction &transaction,const MqlTradeRequest &request,const MqlTradeResult &result)
+{
+   BridgeMarkDirty();
 }
 
 void OnDeinit(const int reason)

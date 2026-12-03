@@ -10,6 +10,7 @@ use App\Models\CTraderCopy;
 use App\Models\CTraderSymbol;
 use App\Models\TradingAccount;
 use App\Models\User;
+use App\Services\Billing\Entitlements;
 use Brick\Math\BigInteger;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
@@ -18,7 +19,7 @@ use Throwable;
 
 class DemoCopier
 {
-    public function __construct(private ConnectionLease $leases) {}
+    public function __construct(private ConnectionLease $leases, private Entitlements $entitlements) {}
 
     /** Authoritative snapshots, not replayed old execution events, drive the copier. */
     public function cycle(CTraderConnection $connection, DemoClientContract $client, string $token, string $leaseOwner): void
@@ -190,6 +191,11 @@ class DemoCopier
             if ($prior?->status === 'rejected' && array_diff_assoc($payload, array_intersect_key($prior->payload, $payload)) === []) {
                 return null;
             }
+            if ($kind === 'open' && ($reason = $this->entitlements->reserve($owner->id, $currentRule->id, 'ctrader:copy:'.$copy->id.':open'))) {
+                $this->ignore($copy, $reason);
+
+                return null;
+            }
             $uuid = (string) Str::uuid();
             if ($kind === 'open') {
                 $payload['label'] = 'dk-'.$uuid;
@@ -229,10 +235,7 @@ class DemoCopier
             $command->update(['status' => 'unknown', 'error_code' => 'execution_requires_reconciliation']);
             throw $e;
         } catch (ProtocolException $e) {
-            $command->update(['status' => 'rejected', 'error_code' => $e->errorCode, 'finished_at' => now()]);
-            if ($kind === 'open') {
-                $copy->update(['status' => 'rejected']);
-            }
+            $this->rejectCommand($command, $copy, $e->errorCode);
         } catch (Throwable $e) {
             $command->update(['status' => 'unknown', 'error_code' => 'execution_requires_reconciliation']);
             throw new AmbiguousResult($command->command_id);
@@ -297,8 +300,7 @@ class DemoCopier
                         }
                         $status = $order['orderStatus'] ?? null;
                         if (in_array($status, [3, 4, 5, 'ORDER_STATUS_REJECTED', 'ORDER_STATUS_EXPIRED', 'ORDER_STATUS_CANCELLED'], true) && (int) ($order['executedVolume'] ?? 0) === 0) {
-                            $command->update(['status' => 'rejected', 'error_code' => 'terminal_order_not_filled', 'finished_at' => now()]);
-                            $copy->update(['status' => 'rejected']);
+                            $this->rejectCommand($command, $copy, 'terminal_order_not_filled');
 
                             continue 2;
                         }
@@ -350,8 +352,25 @@ class DemoCopier
             $attributes = ['follower_position_id' => $positionId, 'follower_volume' => $volume, 'status' => $volume > 0 ? 'open' : 'closed'];
             if ($command->kind === 'open') {
                 $attributes['follower_initial_volume'] = $volume;
+                $this->entitlements->consume($copy->user_id, 'ctrader:copy:'.$copy->id.':open');
             }
             $copy->update($attributes);
+        }, 3);
+    }
+
+    private function rejectCommand(CTraderCommand $command, CTraderCopy $copy, string $reason): void
+    {
+        DB::transaction(function () use ($command, $copy, $reason): void {
+            User::whereKey($copy->user_id)->lockForUpdate()->firstOrFail();
+            $command->refresh();
+            if (in_array($command->status, ['filled', 'superseded'], true)) {
+                return;
+            }
+            $command->update(['status' => 'rejected', 'error_code' => $reason, 'finished_at' => now()]);
+            if ($command->kind === 'open') {
+                $copy->update(['status' => 'rejected']);
+                $this->entitlements->release($copy->user_id, 'ctrader:copy:'.$copy->id.':open');
+            }
         }, 3);
     }
 

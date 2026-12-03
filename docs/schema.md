@@ -34,7 +34,19 @@ erDiagram
 | terminal_links | user/account ID, platform/login/server, token_hash, sessione/sequence, lease, ultimo snapshot/risposta | identità broker globale unique; token hash unique e nascosto |
 | terminal_snapshots | link ID, account_state/symbols/positions JSON, continuity_ok, observed_at | uno snapshot autorevole per link |
 | terminal_copies | rule ID, source_position_ref, follower_position_ref, ticket corrente, volumi iniziali/attuali, status | rule/source ref unique |
-| terminal_commands | UUID, link/copy ID, kind, payload, magic, status, volumi, consegna/scadenza | UUID unique, magic delle aperture unique, indici link/status e copy/status |
+| terminal_commands | UUID, link/copy ID, kind, payload, magic, status, volumi, consegna/scadenza, queued/dispatched/receipt/confirmed_at_ms | UUID unique, magic delle aperture unique, indici link/status e copy/status |
+| billing_plans | code/name, prezzo mensile in centesimi, valuta, coppie incluse, quota trade, active, stripe_price_id | code e prezzo Stripe univoci; Free iniziale 1/60 |
+| billing_subscriptions | user/plan, subscription/customer/price provider, snapshot piano, stato, paid_until, scadenza, annullamento, versione sync | subscription provider unique; indice user/status/paid_until |
+| billing_checkouts | user/plan, request_key cliente, checkout_key server, snapshot, sessione/url/stato/scadenza | user/request_key, checkout_key e sessione provider unique |
+| billing_invoices | user/subscription, invoice provider, importo pagato, valuta/stato/data, URL fattura controllato | invoice provider unique; storico scoped al proprietario |
+| billing_webhook_events | event provider, tipo, hash del corpo, stato, istante provider | event unique; nessun payload integrale o dato carta conservato |
+| billing_usages | user, riferimento stabile apertura, mese originale UTC, stato reserved/consumed/released | user/reference unique; indice user/mese/stato |
+| billing_usage_periods | user/mese UTC, numero riservato e consumato | user/mese unique; contatori aggiornati sotto lock proprietario |
+| billing_provider_settings | code stripe/paypal/bancasella, nome, enabled | tutti inizialmente disattivati; nessun segreto provider in questa tabella |
+| billing_mandates | user/subscription, First payment ID, token cifrato, consenso/versione, scadenza, importo/valuta e prossima ricorrenza Axerve | un mandato per subscription; token nascosto nelle risposte |
+| billing_renewals | user/subscription/mandato, periodo, UUID richiesta, payment ID, importo, stato e istante avvio addebito | unique subscription/periodo e payment ID; unknown mai reinviato automaticamente |
+
+Piani, checkout, abbonamenti, pagamenti ed eventi contengono riferimenti distinti per provider. I precedenti campi Stripe restano nullable per compatibilità; i vincoli provider/identificativo distinguono PayPal e Axerve. Il piano contiene `paypal_plan_id` e `bancasella_enabled` oltre al riferimento Stripe. Il consenso Axerve viene registrato sul checkout e sul mandato; gli esiti e i rinnovi condividono l'owner lock e gli stessi diritti commerciali dei connettori di trading. Il rollback della migrazione multiprovider rifiuta di eliminare questo schema se esistono record non Stripe.
 
 I token degli EA non sono password broker: vengono mostrati una sola volta e conservati soltanto come SHA-256. Le credenziali autorizzano esclusivamente un'identità piattaforma/login/server. Le snapshot non contengono password. Il server normalizza i numeri prima di confrontare sequence e magic; i prezzi restano stringhe decimali. Il volume iniziale della copia deriva dal volume eseguito nella ricevuta confermata, distinto da eventuali riduzioni manuali già visibili nello snapshot.
 
