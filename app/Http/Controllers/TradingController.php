@@ -39,6 +39,7 @@ class TradingController extends Controller
                 'active_rules' => CopyRule::where('user_id', $uid)->where('enabled', true)->count(),
                 'open_positions' => PaperPosition::where('user_id', $uid)->where('status', 'open')->count(),
                 'pending' => CopyExecution::where('user_id', $uid)->where('status', 'pending')->count(),
+                'failed' => CopyExecution::where('user_id', $uid)->where('status', 'failed')->count(),
                 'simulated' => CopyExecution::where('user_id', $uid)->where('status', 'simulated')->count(),
                 'rejected' => CopyExecution::where('user_id', $uid)->where('status', 'rejected')->count(),
             ],

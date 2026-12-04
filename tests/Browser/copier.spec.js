@@ -1,5 +1,10 @@
 import { test, expect } from '@playwright/test';
 test('register, configure two accounts, simulate and close a copied position', async ({ page }) => {
+    const serverErrors = [];
+    page.on('response', response => {
+        const path = new URL(response.url()).pathname;
+        if (path.startsWith('/api/v1/') && response.status() >= 500) serverErrors.push({ path, status: response.status() });
+    });
     await page.goto('/');
     await expect(page.getByRole('heading', { name: 'Il tuo cockpit ti aspetta.' })).toBeVisible();
     await page.screenshot({ path: 'test-results/login-desktop.png', fullPage: true });
@@ -32,6 +37,7 @@ test('register, configure two accounts, simulate and close a copied position', a
     await page.getByRole('button', { name: 'Accoda apertura paper' }).click();
     await expect(page.getByRole('button', { name: 'Chiudi master', exact: true })).toBeVisible({ timeout: 18000 });
     await expect(page.getByRole('cell', { name: '0,05', exact: true })).toBeVisible();
+    await expect(page.getByRole('alert')).toHaveCount(0);
     await page.screenshot({ path: 'test-results/cockpit-desktop.png', fullPage: true });
     await page.setViewportSize({ width: 390, height: 844 });
     await page.screenshot({ path: 'test-results/cockpit-mobile.png', fullPage: true });
@@ -47,6 +53,7 @@ test('register, configure two accounts, simulate and close a copied position', a
     await expect(page.getByRole('cell', { name: 'rule.created', exact: true })).toBeVisible();
     await page.getByRole('button', { name: 'Esci', exact: true }).click();
     await expect(page.getByRole('heading', { name: 'Il tuo cockpit ti aspetta.' })).toBeVisible();
+    expect(serverErrors).toEqual([]);
 });
 
 test('CSRF protection rejects unauthenticated mutations without a token', async ({ request }) => {

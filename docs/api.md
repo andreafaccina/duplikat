@@ -19,6 +19,7 @@ Base URL `/api/v1`. JSON same-origin con cookie di sessione Laravel. Non è un'A
 | POST | `/email/verification-notification` | Accoda una nuova verifica per l'utente autenticato; 202 |
 | POST | `/logout` | 204, sessione invalidata |
 | GET | `/overview` | user, accounts, rules, open positions, stats; liste limitate a 100 |
+| GET | `/monitoring` | Rilevazione operativa del solo proprietario: connessioni, segnalazioni aggregate, riepilogo e tempi MT4/MT5; nessuna mutazione |
 | GET | `/accounts?cursor=...` | Paginazione cursor, 50 per pagina |
 | POST | `/accounts` | name, platform (mt4/mt5/ctrader/paper), broker, login, max_order_micros, max_exposure_micros; 201 |
 | PATCH | `/accounts/{id}` | status (active/paused), max_order_micros, max_exposure_micros |
@@ -49,6 +50,12 @@ Base URL `/api/v1`. JSON same-origin con cookie di sessione Laravel. Non è un'A
 | PATCH | `/admin/billing-plans/{id}` | Modifica del catalogo per nuovi acquisti; snapshot paid esistenti invariati |
 | GET | `/admin/billing-providers` | Stato attivo/configurato e capacità dei tre provider; richiede is_admin |
 | PATCH | `/admin/billing-providers/{code}` | enabled boolean per stripe/paypal/bancasella; audit e nessuna credenziale nel payload |
+
+`GET /monitoring` restituisce `generated_at`, `thresholds`, `summary`, `connections`, `issues` e `latency`, senza token, login broker, payload di comando o eccezioni interne. Le connessioni sono al massimo 100 terminali e una cTrader; i conteggi dei comandi non sono limitati alle liste recenti delle pagine connettore. Stato `healthy` significa nessuna segnalazione nei controlli disponibili, `attention` indica almeno una segnalazione e `idle` nessuna connessione attiva senza segnalazioni. `issues_total` è la somma dei conteggi: la stessa connessione può richiedere più verifiche.
+
+Heartbeat valido: compreso tra now−30s e now, con lease futura e stato attivo. Attese prolungate: `created_at < now−60s` per paper pending, terminal queued/dispatched/retry_requested e cTrader prepared/submitting/submitted/accepted/partially_filled/retry_requested. I comandi `unknown` sono contati separatamente come esiti incerti. I job paper in stato `failed` sono segnalati senza esporre lo stack trace; `/overview` include `stats.failed`. L'endpoint non esegue riconciliazioni, retry o chiamate broker e rimane accessibile agli utenti con email non verificata.
+
+`latency` usa fino a 500 comandi terminale con conferma nelle ultime 24 ore, ordinati per conferma e ID decrescenti. I timestamp server devono rispettare `0 <= queued_at_ms <= dispatched_at_ms <= confirmed_at_ms <= now`. Ogni misura riporta `samples`, `p50_ms`, `p95_ms`, `max_ms`; i percentili sono nearest-rank (`ceil(N × p)`), null senza campioni. `queue_wait` misura creazione→preparazione invio server, `confirmation` invio predisposto→conferma/riconciliazione, `total` creazione→conferma. `dispatched_at_ms` viene registrato prima di scrivere la risposta HTTP/SSE: non dimostra l'istante di ricezione sul terminale. Non sono misure isolate del tempo broker; nessuna metrica cTrader viene dedotta.
 
 La verifica email usa `GET /email/verify/{id}/{hash}?expires=...&signature=...`, fuori dal prefisso API, con firma relativa Laravel e scadenza di un'ora. Il destinatario deve accedere con lo stesso account; il browser anonimo viene rinviato alla SPA conservando il link soltanto in memoria. I link email usano APP_URL configurato, non l'Host ricevuto. Un parametro `email_verified=1` non concede diritti nel frontend.
 

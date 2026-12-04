@@ -13,6 +13,7 @@ Il cockpit riprende l'organizzazione funzionale di trade-copier.com: conti, mast
 - Regole master/follower, moltiplicatore di volume, filtro simboli, limiti e sospensione.
 - Aperture e chiusure complete, fanout, queue transazionale, deduplicazione eventi, replay e tracciamento posizioni.
 - Ledger delle esecuzioni e audit delle configurazioni con isolamento per proprietario.
+- Monitoraggio dei propri collegamenti, esiti incerti, attese prolungate, errori paper e tempi MT4/MT5 misurati.
 - Migrazioni, Docker Compose Linux, CI SQLite/MySQL e test backend/browser.
 
 **Non implementato:** ambiente live di trading, copia degli ordini pendenti, netting, incrementi di volume sulla stessa posizione master, copia incrociata cTrader↔MetaTrader, mapping manuale di nomi simbolo differenti e rischio monetario. Il form manuale crea conti paper; cTrader si importa tramite OAuth, MT4/MT5 si collegano dalla pagina terminali. Il piano Free viene applicato ai tre motori; i pagamenti richiedono configurazione e collaudo dei merchant.
@@ -36,6 +37,16 @@ php artisan queue:work database --queue=notifications --sleep=1 --timeout=20 --t
 ```
 
 Nel Compose Linux è predisposto `notification-worker`; il worker `copy` rimane dedicato alle copie. I job contenenti link di recupero/verifica sono cifrati e salvati nella stessa connessione database, committati con i relativi dati. Le notifiche non più valide vengono scartate prima dell'invio. I test usano mailer in memoria: la consegna SMTP e la configurazione DNS del dominio devono ancora essere collaudate. Nessuna email reale è stata inviata durante questo sviluppo.
+
+## Monitoraggio operativo
+
+La pagina **Monitoraggio** riunisce i collegamenti del proprio account, l'ultimo heartbeat, le segnalazioni e i tempi dei comandi MT4/MT5. Si aggiorna all'apertura e tramite il pulsante **Aggiorna monitoraggio**; mostra l'istante della rilevazione e conserva i dati precedenti con un avviso se un aggiornamento fallisce. Non effettua chiamate ai broker, modifiche o reinvii di ordini.
+
+Un collegamento è online soltanto con stato attivo, heartbeat negli ultimi 30 secondi e lease non scaduta. Per MetaTrader indica la comunicazione EA→servizio; un terminale che segnala broker scollegato genera comunque una segnalazione. Sono rilevati anche esiti `unknown`, comandi ancora in lavorazione da oltre 60 secondi, continuità terminale persa, trading disabilitato e job paper falliti. Le connessioni revocate restano visibili senza generare un allarme di disconnessione. Il riepilogo copre questi controlli: i rifiuti broker e gli altri dettagli vanno verificati nelle pagine dei connettori; non è una certificazione del corretto funzionamento di tutte le copie.
+
+I tempi p50/p95/massimo usano fino agli ultimi 500 comandi con timestamp validi e conferma nelle ultime 24 ore. Coda = creazione → preparazione dell'invio dal server; conferma = invio predisposto → conferma/riconciliazione server; totale = creazione → conferma. La fine della coda non prova la ricezione del comando sul terminale. Sono misure server che includono trasporto e riconciliazione, non la sola esecuzione broker. I percentili usano il rango superiore (`ceil(p × N)`). Senza campioni non si mostrano tempi inventati; le metriche cTrader non sono ancora raccolte.
+
+Un job paper che esaurisce i tentativi passa da `pending` a `failed`, con motivo pubblico `queue_attempts_exhausted` e audit. Non viene riaperto automaticamente; una chiusura fallita lascia la posizione paper aperta e visibile. Le failure paper restano nel conteggio storico e mantengono la segnalazione: non esiste ancora un comando per archiviarla dopo la verifica. Il recupero controllato delle esecuzioni fallite resta un'evoluzione, come le notifiche esterne automatiche. Consultare il [runbook operativo](docs/operations.md).
 
 ## Piano gratuito, abbonamenti e amministrazione
 
@@ -179,7 +190,7 @@ Leggere [architettura e confronto tecnologie](docs/architecture.md) prima di est
 - [Deployment e gestione operativa](docs/operations.md)
 - [Roadmap funzionale, piano gratuito e abbonamenti mensili](docs/roadmap.md)
 
-Laravel gestisce configurazione, autenticazione e ledger; il motore paper lavora sulla database queue. Il connettore cTrader demo è un comando PHP persistente che usa l'API JSON ufficiale tramite WebSocket TLS. .NET/Protobuf resta un'alternativa per un gateway separato a scala maggiore. MT4 (EA/bridge) e MT5 (EA oppure Python con terminale) restano da implementare.
+Laravel gestisce configurazione, autenticazione e ledger; il motore paper lavora sulla database queue. Il connettore cTrader demo è un comando PHP persistente che usa l'API JSON ufficiale tramite WebSocket TLS. .NET/Protobuf resta un'alternativa per un gateway separato a scala maggiore. MT4 e MT5 dispongono di EA demo con bridge e relay Go locale; il collaudo operativo con i broker resta da completare.
 
 MySQL è adeguato: InnoDB, vincoli univoci e lock transazionali coordinano le esecuzioni. Non usare MyISAM. Gli identificativi hanno collation case-sensitive `utf8mb4_0900_bin`, per non confondere riferimenti di posizione che differiscono per maiuscole. Scala e latenza vanno misurate rispetto a eventi/sec, fanout e connessioni broker, non dedotte dal numero di utenti iscritti.
 
@@ -207,6 +218,8 @@ php artisan queue:work database --queue=copy --sleep=1 --timeout=20 --tries=30
 Aprire `http://127.0.0.1:8000` e registrare un account. Aggiungere due conti, creare una regola master/follower e simulare un'apertura dal cockpit. Il worker crea la posizione paper; la UI aggiorna il riepilogo ogni 7 secondi. Il pulsante di chiusura invia un evento master che chiude tutti i follower originariamente coinvolti.
 
 Su questo workspace PHP e Composer sono disponibili in `C:\tools\php`: aggiungere tale directory al PATH; Composer è invocabile con `php C:\tools\php\composer.phar`.
+
+SQLite locale usa `DB_BUSY_TIMEOUT=5000`, `DB_JOURNAL_MODE=WAL` e `DB_TRANSACTION_MODE=IMMEDIATE` per gestire la contesa tra web, cache e worker senza promuovere una transazione di lettura a scrittura dopo aver letto dati. MySQL resta il database di produzione. I test browser usano un database SQLite temporaneo e `APP_DEBUG=false`; il flusso reale di apertura/chiusura verifica anche l'assenza di risposte API 5xx.
 
 ### Usare MySQL anche in sviluppo
 

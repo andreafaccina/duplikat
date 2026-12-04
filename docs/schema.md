@@ -22,7 +22,7 @@ erDiagram
 | trading_accounts | user_id, platform, broker, login, name, mode=paper, currency=EUR, status, min/step/limits micros | identità unique user/platform/broker/login; user/id |
 | copy_rules | user_id, master_account_id, follower_account_id, multiplier_bps, symbols JSON, enabled | follower unique; user/master |
 | trade_events | user_id, master_account_id, event_id UUID, payload_hash, position_ref, kind, symbol, side, volume_micros | user/event_id unique; master/position_ref/kind unique |
-| copy_executions | user_id, trade_event_id, copy_rule_id, status, reason, volume_micros, processed_at | event/rule unique; user/id |
+| copy_executions | user_id, trade_event_id, copy_rule_id, status pending/simulated/rejected/failed, reason, volume_micros, processed_at | event/rule unique; user/id; user/status/created_at |
 | paper_positions | user_id, copy_rule_id, follower_account_id, position_ref, symbol, side, volume_micros, status | rule/position unique; follower/status |
 | audit_entries | user_id, action, context JSON, created_at | user/id |
 | jobs, failed_jobs | standard Laravel database queue | queue e failed UUID |
@@ -31,11 +31,11 @@ erDiagram
 | ctrader_connections | user_id, access/refresh token cifrati, expires_at, status, last_error, heartbeat, lease | un collegamento per user; token e lease_owner nascosti dall'API |
 | ctrader_symbols | trading_account_id, broker_symbol_id, name, lot_size, min/max/step volume, details_at | account/symbol ID e account/name unique |
 | ctrader_copies | user_id, copy_rule_id, master/follower position ID, volumi iniziali/attuali, status | rule/master position unique |
-| ctrader_commands | UUID comando, connection/copy ID, kind, payload, status, error_code, broker IDs, timestamp | UUID unique; copy/status per riconciliazione |
+| ctrader_commands | UUID comando, connection/copy ID, kind, payload, status, error_code, broker IDs, timestamp | UUID unique; copy/status per riconciliazione; user/status/created_at |
 | terminal_links | user/account ID, platform/login/server, token_hash, sessione/sequence, lease, ultimo snapshot/risposta | identità broker globale unique; token hash unique e nascosto |
 | terminal_snapshots | link ID, account_state/symbols/positions JSON, continuity_ok, observed_at | uno snapshot autorevole per link |
 | terminal_copies | rule ID, source_position_ref, follower_position_ref, ticket corrente, volumi iniziali/attuali, status | rule/source ref unique |
-| terminal_commands | UUID, link/copy ID, kind, payload, magic, status, volumi, consegna/scadenza, queued/dispatched/receipt/confirmed_at_ms | UUID unique, magic delle aperture unique, indici link/status e copy/status |
+| terminal_commands | UUID, link/copy ID, kind, payload, magic, status, volumi, consegna/scadenza, queued/dispatched/receipt/confirmed_at_ms | UUID unique, magic delle aperture unique, indici link/status, copy/status, user/status/created_at e user/confirmed_at_ms/id |
 | billing_plans | code/name, prezzo mensile in centesimi, valuta, coppie incluse, quota trade, active, stripe_price_id | code e prezzo Stripe univoci; Free iniziale 1/60 |
 | billing_subscriptions | user/plan, subscription/customer/price provider, snapshot piano, stato, paid_until, scadenza, annullamento, versione sync | subscription provider unique; indice user/status/paid_until |
 | billing_checkouts | user/plan, request_key cliente, checkout_key server, snapshot, sessione/url/stato/scadenza | user/request_key, checkout_key e sessione provider unique |

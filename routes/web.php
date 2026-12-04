@@ -7,6 +7,7 @@ use App\Http\Controllers\BillingPlanController;
 use App\Http\Controllers\BillingProviderController;
 use App\Http\Controllers\CTraderController;
 use App\Http\Controllers\EmailVerificationController;
+use App\Http\Controllers\MonitoringController;
 use App\Http\Controllers\PasswordController;
 use App\Http\Controllers\TerminalController;
 use App\Http\Controllers\TradingController;
@@ -57,6 +58,7 @@ Route::prefix('api/v1')->group(function () {
         Route::post('/ctrader/commands/{id}/retry', [CTraderController::class, 'retry'])->whereNumber('id');
         Route::post('/logout', [AuthController::class, 'logout']);
         Route::get('/overview', [TradingController::class, 'overview']);
+        Route::get('/monitoring', [MonitoringController::class, 'index']);
         Route::get('/accounts', [TradingController::class, 'accounts']);
         Route::post('/accounts', [TradingController::class, 'createAccount']);
         Route::patch('/accounts/{id}', [TradingController::class, 'updateAccount'])->whereNumber('id');

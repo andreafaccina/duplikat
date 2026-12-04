@@ -10,7 +10,7 @@ Questa lista descrive lo stato e le evoluzioni previste. Sono implementati il mo
 | Essenziale | Mapping simboli | Nomi e suffissi broker, dimensioni del contratto, volumi minimi e arrotondamenti |
 | Essenziale | Gestione rischio | Dimensionamento per equity/rischio, margine, esposizione, limiti monetari e controlli su prezzi ed eventi obsoleti |
 | Implementato, da collaudare la consegna email | Sicurezza utenti | Recupero password, verifica email, MFA TOTP e recovery code, revoca sessioni; segreti cifrati e notifiche su coda separata |
-| Prima del lancio | Monitoraggio | Errori, disconnessioni, notifiche, ritardi ed esecuzioni bloccate; stato esplicito quando i job esauriscono i tentativi |
+| Implementato, da estendere prima del lancio | Monitoraggio | Pagina tenant con heartbeat/lease, incerti, attese, failure paper e percentili MT4/MT5; restano alert esterni, metriche cTrader/infrastruttura e recupero controllato dei job falliti |
 | Implementato, da collaudare con Stripe test | Piani, pagamenti e abbonamenti | Free 1 master → 1 follower fino a 60 aperture/mese UTC; catalogo amministrativo, checkout e portale, webhook firmati, diritti e contatori atomici nei tre motori |
 | Prima del lancio | Verifica operativa | Test concorrenti su MySQL, failure injection, backup e ripristino, prove di carico |
 | Commerciale | Amministrazione clienti | Gestione utenti, ruoli e permessi amministrativi |

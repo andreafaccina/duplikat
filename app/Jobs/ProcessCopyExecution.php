@@ -2,6 +2,7 @@
 
 namespace App\Jobs;
 
+use App\Models\AuditEntry;
 use App\Models\CopyExecution;
 use App\Models\TradingAccount;
 use App\Models\User;
@@ -9,6 +10,7 @@ use App\Trading\PaperAdapter;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Queue\Queueable;
 use Illuminate\Support\Facades\DB;
+use Throwable;
 
 class ProcessCopyExecution implements ShouldQueue
 {
@@ -43,5 +45,26 @@ class ProcessCopyExecution implements ShouldQueue
         if (! $done) {
             $this->release(2);
         }
+    }
+
+    public function failed(?Throwable $exception): void
+    {
+        $initial = CopyExecution::find($this->executionId);
+        if (! $initial) {
+            return;
+        }
+
+        DB::transaction(function () use ($initial): void {
+            User::whereKey($initial->user_id)->lockForUpdate()->firstOrFail();
+            $execution = CopyExecution::findOrFail($this->executionId);
+            if ($execution->status !== 'pending') {
+                return;
+            }
+            $execution->update(['status' => 'failed', 'reason' => 'queue_attempts_exhausted', 'processed_at' => now()]);
+            AuditEntry::create(['user_id' => $execution->user_id, 'action' => 'execution.failed', 'context' => [
+                'execution_id' => $execution->id,
+                'reason' => 'queue_attempts_exhausted',
+            ]]);
+        }, 3);
     }
 }

@@ -11,15 +11,18 @@ Duplikat riprende il modello mentale account → master/follower → impostazion
 | Cockpit | Metriche persistite, rete master/follower, sospensione aperture, apertura/chiusura paper |
 | Conti | Creazione, sospensione, limiti volume e esposizione |
 | Impostazioni copia | Master/follower, moltiplicatore fisso, filtro simboli, toggle regola |
-| Registro | Esiti pending/simulated/rejected, motivi e paginazione cursor |
+| Registro | Esiti pending/simulated/rejected/failed, motivi e paginazione cursor |
+| Monitoraggio | Stato dei propri collegamenti, heartbeat, esiti incerti, attese prolungate, errori paper e p50/p95/massimo MT4/MT5 |
 | Audit | Configurazioni ed eventi accettati, paginazione cursor |
 | cTrader demo | Stato configurazione server, OAuth, import demo, heartbeat, copie broker, comandi e rivalutazione dei soli close/amend rifiutati |
 | MT4 / MT5 demo | Pairing, token monouso, sorgenti EA/include, snapshot recenti, copie, comandi, tempi coda/conferma, revoca/rotazione e rivalutazione dei rifiuti noti |
 | Abbonamento | Piano effettivo, coppie incluse, quota UTC e prenotazioni, provider disponibili, consenso Axerve, checkout, disdetta/portale e pagamenti |
 | Amministrazione piani | Catalogo mensile, prezzi/valuta/limiti, riferimenti Stripe/PayPal e abilitazione Axerve; interruttori provider separati; visibile solo is_admin, autorizzazione anche server |
 
+Il monitoraggio si carica soltanto all'apertura della pagina o su aggiornamento manuale. Un aggiornamento fallito conserva la rilevazione precedente con un avviso; logout e perdita della sessione cancellano i dati. I collegamenti alle sezioni operative non inviano comandi. I tempi indicano finestra, campioni disponibili e assenza di dati; sono misure registrate dal server, non una garanzia di latenza broker. Il riepilogo copre connettività, esiti incerti, attese ed errori paper; i rifiuti broker rimangono consultabili nelle pagine dei connettori.
+
 I token EA esistono soltanto nello stato in memoria del drawer e vengono cancellati alla chiusura, navigazione o logout: non usano localStorage/sessionStorage. Le regole MT4/MT5 possono collegare due terminal_demo anche su piattaforme diverse; terminal_pending resta escluso finché non arriva uno snapshot valido. L'operatore installa un EA per conto sui propri terminali, che devono rimanere attivi. Il simulatore del cockpit resta esclusivamente paper.
 
-Frontend Vue 3 same-origin montato su Blade. `resources/js/api.js` centralizza JSON, cookie, CSRF ed errori. `App.vue` contiene viste e stato dell'MVP; separare componenti e introdurre router/Pinia quando compaiono pagine condivisibili e più flussi, non prima. Bootstrap 5 come base; CSS per layout e tema. Nessun CDN o font remoto necessario. Polling overview ogni 7 secondi quando la scheda è visibile e il drawer chiuso; sostituire con Reverb/SSE aggregato dopo misure sui carichi.
+Frontend Vue 3 same-origin montato su Blade. `resources/js/api.js` centralizza JSON, cookie, CSRF ed errori. `App.vue` contiene viste e stato dell'MVP; separare componenti e introdurre router/Pinia quando compaiono pagine condivisibili e più flussi, non prima. Bootstrap 5 come base; CSS per layout e tema. Nessun CDN o font remoto necessario. La navigazione attende il completamento delle richieste per non mostrare viste senza averne caricato i dati; i banner spezzano anche messaggi lunghi su mobile. Polling overview ogni 7 secondi quando la scheda è visibile e il drawer chiuso; sostituire con Reverb/SSE aggregato dopo misure sui carichi.
 
 Il connettore demo sincronizza SL/TP dalle posizioni master; il paper resta limitato alle aperture/chiusure complete. Reverse, copia pending, mapping manuale e configurazioni ereditate non sono operative. Le regole non possono mescolare paper/demo o collegamenti OAuth differenti. Il simulatore crea esclusivamente eventi paper; i trade demo vanno aperti da cTrader. La UI separa l'autorizzazione salvata dall'ultimo heartbeat, senza dichiarare una connessione broker verificata sulla sola presenza del token.
