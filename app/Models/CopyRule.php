@@ -10,6 +10,6 @@ class CopyRule extends Model
 
     protected function casts(): array
     {
-        return ['symbols' => 'array', 'enabled' => 'boolean'];
+        return ['symbols' => 'array', 'symbol_mappings' => 'array', 'enabled' => 'boolean'];
     }
 }

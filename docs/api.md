@@ -25,10 +25,11 @@ Base URL `/api/v1`. JSON same-origin con cookie di sessione Laravel. Non è un'A
 | GET | `/alert-preferences` | email_enabled, email_min_severity e disponibilità del servizio email |
 | PATCH | `/alert-preferences` | email_enabled boolean e email_min_severity critical/warning; abilitazione solo con email verificata e servizio disponibile |
 | GET | `/accounts?cursor=...` | Paginazione cursor, 50 per pagina |
+| GET | `/symbol-mappings?master_account_id=...&follower_account_id=...` | Solo conti propri: supported, candidati per famiglia e mapping_locked; specifiche pubbliche senza token o posizioni |
 | POST | `/accounts` | name, platform (mt4/mt5/ctrader/paper), broker, login, max_order_micros, max_exposure_micros; 201 |
 | PATCH | `/accounts/{id}` | status (active/paused), max_order_micros, max_exposure_micros |
-| POST | `/rules` | master_account_id, follower_account_id, multiplier_bps, symbols[]; 201 |
-| PATCH | `/rules/{id}` | enabled, multiplier_bps, symbols[] |
+| POST | `/rules` | master_account_id, follower_account_id, multiplier_bps, symbols[], symbol_mappings opzionale solo MT4/MT5 demo; 201 |
+| PATCH | `/rules/{id}` | enabled, multiplier_bps, symbols[], symbol_mappings opzionale; modifiche mapping bloccate con copie/comandi attivi |
 | PUT | `/copy-pause` | paused boolean; sospende nuove aperture |
 | POST | `/paper-events` | event_id UUID, master_account_id, position_ref, kind, symbol, side, volume_micros; 202 nuovo, 200 replay |
 | GET | `/executions?cursor=...` | Esecuzioni con evento e regola, 50 per pagina |
@@ -54,6 +55,10 @@ Base URL `/api/v1`. JSON same-origin con cookie di sessione Laravel. Non è un'A
 | PATCH | `/admin/billing-plans/{id}` | Modifica del catalogo per nuovi acquisti; snapshot paid esistenti invariati |
 | GET | `/admin/billing-providers` | Stato attivo/configurato e capacità dei tre provider; richiede is_admin |
 | PATCH | `/admin/billing-providers/{code}` | enabled boolean per stripe/paypal/bancasella; audit e nessuna credenziale nel payload |
+
+`symbol_mappings` sostituisce l'intera configurazione esplicita, per esempio `{"EURUSD":{"master":"EURUSD.m","follower":"EURUSD.a"}}`. Le chiavi ammesse sono EURUSD/GBPUSD, indipendenti dal filtro `symbols`; mantenere le chiavi inattive che si vogliono conservare. Campo omesso in PATCH conserva il mapping; `{}` lo azzera; null non è un input valido. Le coppie identità vengono normalizzate a default/null. Solo due terminal_demo supportano mapping non vuoti; paper/cTrader li rifiutano. Valute dei metadata devono provare la stessa famiglia per gli alias, con contratto e digits coincidenti. I nomi sono esatti, case-sensitive, max40 caratteri ASCII `[A-Za-z0-9_.#-]` e iniziano con la famiglia selezionata. Non sono ammessi mapping incrociati EURUSD→GBPUSD.
+
+La discovery restituisce per ogni famiglia `master_symbols` e `follower_symbols`, ciascuno con name, base_currency, quote_currency, contract_size e digits. I candidati sono filtrati singolarmente: la compatibilità della coppia viene verificata nuovamente in scrittura sotto owner lock. Con risorse altrui risponde 404; con ambienti non terminal_demo restituisce supported=false. `mapping_locked` riguarda la regola esistente per la coppia; il salvataggio ricontrolla copie non terminate e comandi queued/dispatched/unknown/retry_requested. La stessa configurazione, anche con diverso ordine delle chiavi JSON, non è un cambio effettivo.
 
 `GET /monitoring` restituisce `generated_at`, `thresholds`, `summary`, `connections`, `issues` e `latency`, senza token, login broker, payload di comando o eccezioni interne. Le connessioni sono al massimo 100 terminali e una cTrader; i conteggi dei comandi non sono limitati alle liste recenti delle pagine connettore. Stato `healthy` significa nessuna segnalazione nei controlli disponibili, `attention` indica almeno una segnalazione e `idle` nessuna connessione attiva senza segnalazioni. `issues_total` è la somma dei conteggi: la stessa connessione può richiedere più verifiche.
 
@@ -81,7 +86,7 @@ Per Banca Sella il checkout richiede inoltre `consent_recurring=true`, `consent_
 
 `POST /api/terminal/v1/exchange` è separato dalle sessioni browser e dalla CSRF web: richiede un bearer token `dt_...` limitato al singolo terminale. Nessuna password broker o user_id proveniente dall'EA viene usata per l'autorizzazione. L'identità piattaforma/login/server deve coincidere con il pairing e il profilo deve essere demo/hedged.
 
-Lo snapshot JSON contiene session_id, sequence, observed_at UTC in millisecondi, account, symbols, positions, receipts e continuity_ok. Le posizioni espongono position_ref stabile, ticket corrente, simbolo/lato, volume_micros, opened_at UTC, stop_loss/take_profit come stringhe decimali, magic e comment. Le ricevute contengono UUID del comando, status filled/rejected/unknown, ticket e volume effettivamente eseguito. Valori numerici vengono normalizzati prima dei confronti di replay e identità.
+Lo snapshot JSON contiene session_id, sequence, observed_at UTC in millisecondi, account, symbols, positions, receipts e continuity_ok. Le specifiche simbolo possono includere base_currency/quote_currency nullable: negli EA1.10 derivano dalle valute base/profitto; gli alias richiedono valori coerenti su entrambi i lati. Snapshot legacy senza questi campi supportano soltanto identità dei nomi standard. Le posizioni espongono position_ref stabile, ticket corrente, simbolo/lato, volume_micros, opened_at UTC, stop_loss/take_profit come stringhe decimali, magic e comment. Le ricevute contengono UUID del comando, status filled/rejected/unknown, ticket e volume effettivamente eseguito. Valori numerici vengono normalizzati prima dei confronti di replay e identità.
 
 Risposta text/plain: `OK|sequence|ack_command_uuid` seguito da newline e `NONE` oppure `COMMAND|uuid|kind|symbol|side|volume_micros|ticket|stop_loss|take_profit|magic|issued_at_ms|expires_at_ms`. Massimo un comando per scambio. Un replay identico restituisce la risposta precedente; lo stesso sequence con corpo differente produce 409. Ricevute di comandi già consegnati vengono confermate anche se superseduti/rivalutati, senza riaprire i loro stati terminali. Stato di consegna committato prima della risposta HTTP.
 

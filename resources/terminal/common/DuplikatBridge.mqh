@@ -44,6 +44,7 @@ bool bridge_snapshot_dirty=true;
 string bridge_pending_fingerprint="";
 string bridge_last_fingerprint="";
 ulong bridge_last_upload_micros=0;
+string bridge_configured_symbols[];
 
 long BridgeNowMillis()
 {
@@ -124,6 +125,65 @@ bool BridgeDecimal(const string value)
       else return false;
    }
    return dots<=1 && digits>0 && StringToDouble(value)>=0 && StringToDouble(value)<1000000000;
+}
+
+bool BridgeSupportedSymbol(const string symbol)
+{
+   int length=StringLen(symbol);
+   if(length<6 || length>40 || (StringSubstr(symbol,0,6)!="EURUSD" && StringSubstr(symbol,0,6)!="GBPUSD")) return false;
+   for(int index=0;index<length;index++)
+   {
+      ushort character=StringGetCharacter(symbol,index);
+      if(!((character>=48 && character<=57) || (character>=65 && character<=90) || (character>=97 && character<=122) ||
+           character==95 || character==46 || character==35 || character==45)) return false;
+   }
+   return true;
+}
+
+bool BridgeConfigureSymbols(const string configured)
+{
+   ArrayResize(bridge_configured_symbols,0);
+   int length=StringLen(configured);
+   if(length<1 || length>500 || StringGetCharacter(configured,0)==44 || StringGetCharacter(configured,length-1)==44 || StringFind(configured,",,")>=0) return false;
+   string names[];
+   int count=StringSplit(configured,',',names);
+   if(count<1 || count>10) return false;
+   for(int index=0;index<count;index++)
+   {
+      StringTrimLeft(names[index]);
+      StringTrimRight(names[index]);
+      if(!BridgeSupportedSymbol(names[index])) return false;
+      for(int previous=0;previous<index;previous++) if(names[previous]==names[index]) return false;
+   }
+   for(int index=0;index<count;index++) if(!SymbolSelect(names[index],true)) return false;
+   ArrayResize(bridge_configured_symbols,count);
+   for(int index=0;index<count;index++) bridge_configured_symbols[index]=names[index];
+   return true;
+}
+
+bool BridgeConfiguredSymbol(const string symbol)
+{
+   for(int index=0;index<ArraySize(bridge_configured_symbols);index++) if(bridge_configured_symbols[index]==symbol) return true;
+   return false;
+}
+
+bool BridgeSymbolCurrenciesMatch(const string symbol)
+{
+   if(!BridgeSupportedSymbol(symbol)) return false;
+   string base=SymbolInfoString(symbol,SYMBOL_CURRENCY_BASE);
+   string quote=SymbolInfoString(symbol,SYMBOL_CURRENCY_PROFIT);
+   return base==StringSubstr(symbol,0,3) && quote=="USD";
+}
+
+string BridgeCurrencyJson(const string currency)
+{
+   if(StringLen(currency)!=3) return "null";
+   for(int index=0;index<3;index++)
+   {
+      ushort character=StringGetCharacter(currency,index);
+      if(character<65 || character>90) return "null";
+   }
+   return BridgeJsonString(currency);
 }
 
 string BridgeReceiptJson()
@@ -267,7 +327,7 @@ bool BridgeParseCommand(const string line,BridgeCommand &command)
    string fields[];
    if(StringSplit(line,'|',fields)!=12 || fields[0]!="COMMAND" || !BridgeUuid(fields[1])) return false;
    if(fields[2]!="open" && fields[2]!="close" && fields[2]!="amend") return false;
-   if(fields[3]!="EURUSD" && fields[3]!="GBPUSD") return false;
+   if(!BridgeSupportedSymbol(fields[3])) return false;
    if(fields[4]!="buy" && fields[4]!="sell") return false;
    if(!BridgeDigits(fields[5]) || !BridgeDigits(fields[6]) || !BridgeDecimal(fields[7]) || !BridgeDecimal(fields[8]) ||
       !BridgeDigits(fields[9]) || !BridgeDigits(fields[10]) || !BridgeDigits(fields[11])) return false;

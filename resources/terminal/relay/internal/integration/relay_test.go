@@ -80,7 +80,7 @@ func (fixture *laravelFixture) ServeHTTP(writer http.ResponseWriter, request *ht
 		if token == fixture.masterToken && !fixture.dispatched {
 			fixture.queued = true
 			issued := time.Now().UnixMilli()
-			fixture.command = fmt.Sprintf("COMMAND|%s|open|EURUSD|buy|10000|0|0|0|1000000012|%d|%d", commandID, issued, issued+10000)
+			fixture.command = fmt.Sprintf("COMMAND|%s|open|EURUSD.a|buy|10000|0|0|0|1000000012|%d|%d", commandID, issued, issued+10000)
 			writer.Header().Set("X-Duplikat-Pending", fixture.terminals[fixture.followerToken].link)
 		}
 		if token == fixture.followerToken && len(payload.Receipts) == 1 {

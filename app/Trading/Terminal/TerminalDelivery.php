@@ -9,7 +9,7 @@ use App\Services\Billing\Entitlements;
 
 class TerminalDelivery
 {
-    public function __construct(private Entitlements $entitlements) {}
+    public function __construct(private Entitlements $entitlements, private TerminalSymbolMapping $mapping) {}
 
     /** Caller holds the owner and link row locks; dispatch is committed before the command leaves Laravel. */
     public function claim(TerminalLink $link): ?string
@@ -28,6 +28,13 @@ class TerminalDelivery
         if (! $command) {
             return null;
         }
+        if ($command->kind === 'open' && ($reason = $this->mappingRejection($command, $link))) {
+            $command->update(['status' => 'cancelled', 'finished_at' => now(), 'error_code' => $reason]);
+            $command->copy->update(['status' => $command->copy->follower_ticket ? 'needs_review' : 'ignored']);
+            AuditEntry::create(['user_id' => $link->user_id, 'action' => 'terminal.copy_ignored', 'context' => ['copy_id' => $command->terminal_copy_id, 'reason' => $reason]]);
+
+            return null;
+        }
         if ($command->kind === 'open' && ($reason = $this->entitlements->reserve($link->user_id, $command->copy->copy_rule_id, 'terminal:copy:'.$command->terminal_copy_id.':open'))) {
             $command->update(['status' => 'cancelled', 'finished_at' => now(), 'error_code' => $reason]);
             $command->copy->update(['status' => 'ignored']);
@@ -42,6 +49,26 @@ class TerminalDelivery
 
         return implode('|', ['COMMAND', $command->command_id, $command->kind, $payload['symbol'], $payload['side'], $command->requested_volume_micros,
             $payload['ticket'] ?? '0', $payload['stop_loss'], $payload['take_profit'], $payload['magic'], $issued, $expires->getTimestampMs()]);
+    }
+
+    private function mappingRejection(TerminalCommand $command, TerminalLink $follower): ?string
+    {
+        $copy = $command->copy;
+        $rule = $copy->rule;
+        $pair = $this->mapping->forSource($rule, $copy->symbol);
+        $target = $this->mapping->target($copy);
+        if (! $pair || $pair['follower'] !== $target || ($command->payload['symbol'] ?? null) !== $target) {
+            return 'symbol_mapping_changed';
+        }
+        $master = TerminalLink::where('user_id', $follower->user_id)->where('trading_account_id', $rule->master_account_id)
+            ->with('snapshot:id,terminal_link_id,symbols')->first(['id']);
+        $sourceSpec = collect($master?->snapshot?->symbols ?? [])->firstWhere('name', $copy->symbol);
+        $targetSpec = collect($follower->snapshot->symbols)->firstWhere('name', $target);
+        if (! $sourceSpec || ! $targetSpec || ! $this->mapping->compatible($sourceSpec, $targetSpec, $pair['canonical'], $copy->symbol, $target)) {
+            return 'symbol_specification_mismatch';
+        }
+
+        return null;
     }
 
     /** @return array<string, string> */

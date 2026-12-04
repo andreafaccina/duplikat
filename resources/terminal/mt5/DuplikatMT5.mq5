@@ -1,5 +1,5 @@
 #property copyright "Duplikat"
-#property version   "1.00"
+#property version   "1.10"
 #property strict
 #property description "Duplikat HTTPS bridge for demo hedging accounts only."
 
@@ -10,6 +10,7 @@ input string AgentToken = "";
 input bool AllowLocalHttp = false;
 input bool UseLocalRelay = false;
 input string LocalRelayUrl = "http://127.0.0.1:8091";
+input string DuplikatSymbols = "EURUSD,GBPUSD";
 input int DeviationPoints = 20;
 input int MaxQuoteAgeSeconds = 20;
 
@@ -57,7 +58,7 @@ bool Mt5AddSymbol(string &names[], const string name)
    for(int index = 0; index < ArraySize(names); index++)
       if(names[index] == name)
          return true;
-   if(ArraySize(names) >= 200)
+   if(ArraySize(names) >= 210)
       return false;
    int length = ArraySize(names);
    if(ArrayResize(names, length + 1) != length + 1)
@@ -89,7 +90,9 @@ string Mt5SymbolJson(const string name)
       + ",\"max_lot_micros\":" + IntegerToString(maximumMicros)
       + ",\"lot_step_micros\":" + IntegerToString(stepMicros)
       + ",\"contract_size\":" + BridgeJsonString(DoubleToString(contract, 8))
-      + ",\"digits\":" + IntegerToString(digits) + "}";
+      + ",\"digits\":" + IntegerToString(digits)
+      + ",\"base_currency\":" + BridgeCurrencyJson(SymbolInfoString(name, SYMBOL_CURRENCY_BASE))
+      + ",\"quote_currency\":" + BridgeCurrencyJson(SymbolInfoString(name, SYMBOL_CURRENCY_PROFIT)) + "}";
 }
 
 bool Mt5HasPendingMarketExecution()
@@ -117,6 +120,8 @@ string TerminalSnapshotBody(const string sessionId, const long sequence, const l
    if(total < 0 || total > 200)
       return "";
    string names[];
+   for(int index = 0; index < ArraySize(bridge_configured_symbols); index++)
+      if(!Mt5AddSymbol(names, bridge_configured_symbols[index])) return "";
    ulong tickets[];
    long identifiers[];
    long volumes[];
@@ -179,10 +184,6 @@ string TerminalSnapshotBody(const string sessionId, const long sequence, const l
    if(PositionsTotal() != total || !TerminalIdentityValid()
       || !(bool)TerminalInfoInteger(TERMINAL_CONNECTED))
       return "";
-   if(ArraySize(names) < 200 && (bool)SymbolInfoInteger("EURUSD", SYMBOL_EXIST))
-      Mt5AddSymbol(names, "EURUSD");
-   if(ArraySize(names) < 200 && (bool)SymbolInfoInteger("GBPUSD", SYMBOL_EXIST))
-      Mt5AddSymbol(names, "GBPUSD");
    string symbols = "";
    for(int index = 0; index < ArraySize(names); index++)
    {
@@ -326,6 +327,26 @@ void TerminalExecute(const BridgeCommand &command, BridgeReceipt &receipt)
       || command.magic <= 0 || (command.side != "buy" && command.side != "sell")
       || (command.kind != "open" && command.kind != "close" && command.kind != "amend"))
       return;
+   if(!BridgeSupportedSymbol(command.symbol))
+   {
+      receipt.error_code = "MT5_SYMBOL_NOT_AVAILABLE";
+      return;
+   }
+   if(command.kind == "open" && !BridgeConfiguredSymbol(command.symbol))
+   {
+      receipt.error_code = "MT5_SYMBOL_NOT_CONFIGURED";
+      return;
+   }
+   if(!SymbolSelect(command.symbol, true))
+   {
+      receipt.error_code = "MT5_SYMBOL_NOT_AVAILABLE";
+      return;
+   }
+   if(command.kind == "open" && !BridgeSymbolCurrenciesMatch(command.symbol))
+   {
+      receipt.error_code = "MT5_SYMBOL_CURRENCY_MISMATCH";
+      return;
+   }
    if(!Mt5ValidPrice(command.symbol, command.stop_loss) || !Mt5ValidPrice(command.symbol, command.take_profit))
    {
       receipt.error_code = "MT5_INVALID_PROTECTION_PRICE";
@@ -372,7 +393,7 @@ void TerminalExecute(const BridgeCommand &command, BridgeReceipt &receipt)
          return;
       if(command.kind == "open")
       {
-         if((command.symbol != "EURUSD" && command.symbol != "GBPUSD") || command.volume_micros < minimumMicros
+         if(command.volume_micros < minimumMicros
             || command.volume_micros % stepMicros != 0)
             return;
          int total = PositionsTotal();
@@ -477,6 +498,11 @@ int OnInit()
    {
       Print("Duplikat MT5 requires a logged-in demo hedging account. No trade was sent.");
       return INIT_FAILED;
+   }
+   if(!BridgeConfigureSymbols(DuplikatSymbols))
+   {
+      Print("Duplikat MT5: DuplikatSymbols must list 1 to 10 distinct, available EURUSD/GBPUSD family symbols (maximum 40 characters each).");
+      return INIT_PARAMETERS_INCORRECT;
    }
    if(!BridgeInitialize(DuplikatUrl, AgentToken, AllowLocalHttp, "mt5-" + IntegerToString(CapturedLogin) + "-" + CapturedServer))
       return INIT_FAILED;

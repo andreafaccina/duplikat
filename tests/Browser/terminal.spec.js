@@ -118,12 +118,18 @@ test('terminal actions require confirmation and a revoked link can receive a new
 
 test('terminal heartbeat is separate from pairing and only known rejected close or amend commands can be reevaluated', async ({ page }) => {
     const command = (id, kind, status) => ({ id, kind, status, requested_volume_micros: 50000, error_code: status === 'unknown' ? 'TERMINAL_TIMEOUT' : null, created_at: '2026-12-01T10:00:00Z' });
-    const calls = await mockApi(page, { links: [makeLink(initialAccounts()[4], 'online', null)], commands: [command(10, 'close', 'rejected'), command(11, 'open', 'rejected'), command(12, 'close', 'unknown')], copies: [{ id: 1, copy_rule_id: 1, source_position_ref: 'master-ref-1', follower_ticket: '12345', symbol: 'EURUSD', status: 'open', follower_volume_micros: 50000 }] });
+    const calls = await mockApi(page, { links: [makeLink(initialAccounts()[4], 'online', null)], commands: [command(10, 'close', 'rejected'), command(11, 'open', 'rejected'), command(12, 'close', 'unknown')], copies: [
+        { id: 1, copy_rule_id: 1, source_position_ref: 'master-ref-1', follower_ticket: '12345', symbol: 'EURUSD.m', target_symbol: 'EURUSD.a', status: 'open', follower_volume_micros: 50000, rule: { symbol_mappings: { EURUSD: { master: 'EURUSD.m', follower: 'EURUSD.changed' } } } },
+        { id: 2, copy_rule_id: 2, source_position_ref: 'master-ref-legacy', follower_ticket: '12346', symbol: 'GBPUSD', target_symbol: null, status: 'open', follower_volume_micros: 25000 },
+    ] });
     await page.goto('/');
     await page.getByRole('button', { name: 'MT4 / MT5 demo', exact: true }).click();
     await expect(page.getByText('Terminale da verificare', { exact: true })).toBeVisible();
     await expect(page.getByText('Snapshot recente', { exact: true })).toHaveCount(0);
     await expect(page.getByRole('cell', { name: '12345', exact: true })).toBeVisible();
+    await expect(page.getByRole('cell', { name: 'EURUSD.m → EURUSD.a', exact: true })).toBeVisible();
+    await expect(page.getByRole('cell', { name: 'GBPUSD → GBPUSD', exact: true })).toBeVisible();
+    await expect(page.getByText('EURUSD.changed', { exact: false })).toHaveCount(0);
     await expect(page.getByRole('cell', { name: '0,05', exact: true })).toHaveCount(4);
     await expect(page.getByRole('button', { name: 'Rivaluta', exact: true })).toHaveCount(1);
     await page.getByRole('button', { name: 'Rivaluta', exact: true }).click();

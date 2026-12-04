@@ -13,6 +13,7 @@ use App\Models\TradingAccount;
 use App\Models\User;
 use App\Services\Billing\Entitlements;
 use App\Services\EventIngestor;
+use App\Trading\Terminal\TerminalSymbolMapping;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\Rule;
@@ -102,13 +103,18 @@ class TradingController extends Controller
             'master_account_id' => 'required|integer', 'follower_account_id' => 'required|integer|different:master_account_id',
             'multiplier_bps' => 'required|integer|min:1|max:100000',
             'symbols' => 'required|array|min:1|max:2', 'symbols.*' => ['required', 'distinct', Rule::in(['EURUSD', 'GBPUSD'])],
+            ...$this->mappingRules(),
         ]);
         $rule = $this->mutate($r, function () use ($r, $data, $entitlements) {
             $accounts = [];
             foreach (['master_account_id', 'follower_account_id'] as $key) {
                 $accounts[] = TradingAccount::where('user_id', $r->user()->id)->findOrFail($data[$key]);
             }
-            $this->validateCopyEnvironment($accounts[0], $accounts[1], $data['symbols']);
+            if (($data['symbol_mappings'] ?? []) !== [] && ($accounts[0]->mode !== 'terminal_demo' || $accounts[1]->mode !== 'terminal_demo')) {
+                $this->invalid('Il mapping dei simboli è disponibile soltanto tra terminali demo MT4/MT5.');
+            }
+            $data['symbol_mappings'] = $this->normalizeMappings($data['symbol_mappings'] ?? []);
+            $this->validateCopyEnvironment($accounts[0], $accounts[1], $data['symbols'], $data['symbol_mappings'] ?? []);
             if (CopyRule::where('follower_account_id', $data['follower_account_id'])->exists()) {
                 $this->invalid('Un follower può avere un solo master nel MVP.');
             }
@@ -135,15 +141,28 @@ class TradingController extends Controller
         $data = $r->validate([
             'enabled' => 'sometimes|required|boolean', 'multiplier_bps' => 'sometimes|required|integer|min:1|max:100000',
             'symbols' => 'sometimes|required|array|min:1|max:2', 'symbols.*' => ['required', 'distinct', Rule::in(['EURUSD', 'GBPUSD'])],
+            ...$this->mappingRules(),
         ]);
 
         return $this->mutate($r, function () use ($r, $id, $data, $entitlements) {
             $rule = CopyRule::where('user_id', $r->user()->id)->findOrFail($id);
+            $master = TradingAccount::where('user_id', $r->user()->id)->findOrFail($rule->master_account_id);
+            $follower = TradingAccount::where('user_id', $r->user()->id)->findOrFail($rule->follower_account_id);
+            if (array_key_exists('symbol_mappings', $data)) {
+                if ($data['symbol_mappings'] !== [] && ($master->mode !== 'terminal_demo' || $follower->mode !== 'terminal_demo')) {
+                    $this->invalid('Il mapping dei simboli è disponibile soltanto tra terminali demo MT4/MT5.');
+                }
+                $data['symbol_mappings'] = $this->normalizeMappings($data['symbol_mappings']);
+                if ($data['symbol_mappings'] !== $this->normalizeMappings($rule->symbol_mappings ?? []) && app(TerminalSymbolMapping::class)->locked($rule)) {
+                    throw ValidationException::withMessages(['symbol_mappings' => 'Chiudi le copie e risolvi i comandi in corso prima di cambiare i simboli.']);
+                }
+            }
             if (($data['enabled'] ?? false) && ! $rule->enabled && ! $entitlements->canEnableRule($r->user()->id, $rule->id)) {
                 throw ValidationException::withMessages(['plan' => 'Il piano non consente altre coppie master/follower attive. Disattiva una regola o cambia piano.']);
             }
-            if (($data['enabled'] ?? null) !== false || isset($data['symbols']) || isset($data['multiplier_bps'])) {
-                $this->validateCopyEnvironment(TradingAccount::findOrFail($rule->master_account_id), TradingAccount::findOrFail($rule->follower_account_id), $data['symbols'] ?? $rule->symbols);
+            if (($data['enabled'] ?? null) !== false || isset($data['symbols']) || isset($data['multiplier_bps']) || array_key_exists('symbol_mappings', $data)) {
+                $this->validateCopyEnvironment($master, $follower, $data['symbols'] ?? $rule->symbols,
+                    array_key_exists('symbol_mappings', $data) ? ($data['symbol_mappings'] ?? []) : ($rule->symbol_mappings ?? []));
             }
             $rule->update($data);
             $this->audit($r, 'rule.updated', ['rule_id' => $id, 'changes' => $data]);
@@ -209,21 +228,54 @@ class TradingController extends Controller
         throw ValidationException::withMessages(['configuration' => $message]);
     }
 
-    private function validateCopyEnvironment(TradingAccount $master, TradingAccount $follower, array $symbols): void
+    /** @return array<string, mixed> */
+    private function mappingRules(): array
+    {
+        return ['symbol_mappings' => 'sometimes|array:EURUSD,GBPUSD|max:2', 'symbol_mappings.*' => 'required|array:master,follower',
+            'symbol_mappings.*.master' => ['required', 'string', 'regex:/^[A-Za-z0-9_.#-]{1,40}$/D'],
+            'symbol_mappings.*.follower' => ['required', 'string', 'regex:/^[A-Za-z0-9_.#-]{1,40}$/D']];
+    }
+
+    private function normalizeMappings(array $mappings): ?array
+    {
+        $helper = app(TerminalSymbolMapping::class);
+        foreach ($mappings as $canonical => $pair) {
+            if (! $helper->validName($pair['master'], $canonical) || ! $helper->validName($pair['follower'], $canonical)) {
+                throw ValidationException::withMessages(['symbol_mappings' => 'Usa soltanto nomi esatti della stessa famiglia EURUSD o GBPUSD.']);
+            }
+            if ($pair['master'] === $canonical && $pair['follower'] === $canonical) {
+                unset($mappings[$canonical]);
+            } else {
+                $mappings[$canonical] = ['master' => $pair['master'], 'follower' => $pair['follower']];
+            }
+        }
+        ksort($mappings);
+
+        return $mappings === [] ? null : $mappings;
+    }
+
+    private function validateCopyEnvironment(TradingAccount $master, TradingAccount $follower, array $symbols, array $mappings = []): void
     {
         if ($master->mode === 'paper' && $follower->mode === 'paper') {
             return;
         }
         if ($master->mode === 'terminal_demo' && $follower->mode === 'terminal_demo') {
+            $links = [];
             foreach ([$master, $follower] as $account) {
-                $link = TerminalLink::where('trading_account_id', $account->id)->with('snapshot')->first();
+                $link = TerminalLink::where('user_id', $account->user_id)->where('trading_account_id', $account->id)->with('snapshot')->first();
                 if (! $link || $link->status === 'revoked' || ! $link->snapshot) {
                     $this->invalid('Collegare prima i due EA demo.');
                 }
-                foreach ($symbols as $symbol) {
-                    if (! collect($link->snapshot->symbols)->contains('name', $symbol)) {
-                        $this->invalid('Simbolo non disponibile su entrambi i terminali.');
-                    }
+                $links[] = $link;
+            }
+            $helper = app(TerminalSymbolMapping::class);
+            $configuration = new CopyRule(['symbol_mappings' => $mappings]);
+            foreach (array_unique([...$symbols, ...array_keys($mappings)]) as $canonical) {
+                $pair = $helper->pair($configuration, $canonical);
+                $sourceSpec = collect($links[0]->snapshot->symbols)->firstWhere('name', $pair['master']);
+                $targetSpec = collect($links[1]->snapshot->symbols)->firstWhere('name', $pair['follower']);
+                if (! $sourceSpec || ! $targetSpec || ! $helper->compatible($sourceSpec, $targetSpec, $canonical, $pair['master'], $pair['follower'])) {
+                    throw ValidationException::withMessages(['symbol_mappings' => 'Simboli non disponibili o non compatibili: verifica valute, contratto e precisione e aggiorna gli EA.']);
                 }
             }
 

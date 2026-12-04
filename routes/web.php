@@ -11,6 +11,7 @@ use App\Http\Controllers\EmailVerificationController;
 use App\Http\Controllers\MonitoringController;
 use App\Http\Controllers\OperationalAlertController;
 use App\Http\Controllers\PasswordController;
+use App\Http\Controllers\SymbolMappingController;
 use App\Http\Controllers\TerminalController;
 use App\Http\Controllers\TradingController;
 use Illuminate\Support\Facades\Route;
@@ -66,6 +67,7 @@ Route::prefix('api/v1')->group(function () {
         Route::get('/alert-preferences', [AlertPreferenceController::class, 'index']);
         Route::patch('/alert-preferences', [AlertPreferenceController::class, 'update']);
         Route::get('/accounts', [TradingController::class, 'accounts']);
+        Route::get('/symbol-mappings', [SymbolMappingController::class, 'index']);
         Route::post('/accounts', [TradingController::class, 'createAccount']);
         Route::patch('/accounts/{id}', [TradingController::class, 'updateAccount'])->whereNumber('id');
         Route::post('/rules', [TradingController::class, 'createRule']);

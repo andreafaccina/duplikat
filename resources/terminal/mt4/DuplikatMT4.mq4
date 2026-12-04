@@ -1,5 +1,5 @@
 #property strict
-#property version "1.00"
+#property version "1.10"
 #property description "Duplikat MT4 demo bridge. HTTPS polling, durable command journal, no automatic order retry."
 
 #include "../common/DuplikatBridge.mqh"
@@ -9,6 +9,7 @@ input string AgentToken="";
 input bool AllowLocalHttp=false;
 input bool UseLocalRelay=false;
 input string LocalRelayUrl="http://127.0.0.1:8091";
+input string DuplikatSymbols="EURUSD,GBPUSD";
 input int MaximumSlippagePoints=20;
 
 int mt4_expected_login=0;
@@ -37,6 +38,11 @@ int OnInit()
    if(MaximumSlippagePoints<0 || MaximumSlippagePoints>100)
    {
       Print("Duplikat MT4: MaximumSlippagePoints must be between 0 and 100.");
+      return INIT_PARAMETERS_INCORRECT;
+   }
+   if(!BridgeConfigureSymbols(DuplikatSymbols))
+   {
+      Print("Duplikat MT4: DuplikatSymbols must list 1 to 10 distinct, available EURUSD/GBPUSD family symbols (maximum 40 characters each).");
       return INIT_PARAMETERS_INCORRECT;
    }
    mt4_expected_login=AccountNumber();
@@ -182,7 +188,9 @@ bool Mt4AddSymbol(const string symbol,string &names[],string &json)
    if(json!="") json+=",";
    json+="{\"name\":"+BridgeJsonString(symbol)+",\"min_lot_micros\":"+IntegerToString(minimum)+",\"max_lot_micros\":"+
          IntegerToString(maximum)+",\"lot_step_micros\":"+IntegerToString(step)+",\"contract_size\":"+
-         BridgeJsonString(DoubleToString(contract,8))+",\"digits\":"+IntegerToString(digits)+"}";
+         BridgeJsonString(DoubleToString(contract,8))+",\"digits\":"+IntegerToString(digits)+
+         ",\"base_currency\":"+BridgeCurrencyJson(SymbolInfoString(symbol,SYMBOL_CURRENCY_BASE))+
+         ",\"quote_currency\":"+BridgeCurrencyJson(SymbolInfoString(symbol,SYMBOL_CURRENCY_PROFIT))+"}";
    return true;
 }
 
@@ -195,8 +203,8 @@ string TerminalSnapshotBody(const string sessionId,const long sequence,const lon
    bool continuous=Mt4ServerOffset(offset) && mt4_book_valid;
    string names[];
    string symbols="";
-   Mt4AddSymbol("EURUSD",names,symbols);
-   Mt4AddSymbol("GBPUSD",names,symbols);
+   for(int index=0;index<ArraySize(bridge_configured_symbols);index++)
+      if(!Mt4AddSymbol(bridge_configured_symbols[index],names,symbols)) return "";
    string positions="";
    string presentTickets[];
    string presentReferences[];
@@ -312,8 +320,10 @@ void TerminalExecute(const BridgeCommand &command,BridgeReceipt &receipt)
    receipt.command_id=command.id; receipt.status="unknown"; receipt.ticket=""; receipt.volume_micros=-1; receipt.error_code="EXECUTION_NOT_CONFIRMED";
    if(!TerminalIdentityValid() || !mt4_continuity || command.expires_at<=BridgeNowMillis()) { Mt4Reject(receipt,"DEMO_IDENTITY_OR_CONTINUITY_REQUIRED"); return; }
    if(!IsTradeAllowed() || !AccountInfoInteger(ACCOUNT_TRADE_ALLOWED) || !AccountInfoInteger(ACCOUNT_TRADE_EXPERT) || IsTradeContextBusy()) { Mt4Reject(receipt,"TRADING_NOT_ALLOWED"); return; }
-   if(command.symbol!="EURUSD" && command.symbol!="GBPUSD") { Mt4Reject(receipt,"SYMBOL_NOT_SUPPORTED"); return; }
+   if(!BridgeSupportedSymbol(command.symbol)) { Mt4Reject(receipt,"SYMBOL_NOT_SUPPORTED"); return; }
+   if(command.kind=="open" && !BridgeConfiguredSymbol(command.symbol)) { Mt4Reject(receipt,"SYMBOL_NOT_CONFIGURED"); return; }
    if(!SymbolSelect(command.symbol,true)) { Mt4Reject(receipt,"SYMBOL_NOT_AVAILABLE"); return; }
+   if(command.kind=="open" && !BridgeSymbolCurrenciesMatch(command.symbol)) { Mt4Reject(receipt,"SYMBOL_CURRENCY_MISMATCH"); return; }
    int digits=(int)MarketInfo(command.symbol,MODE_DIGITS);
    datetime lastQuote=(datetime)MarketInfo(command.symbol,MODE_TIME);
    if(lastQuote<=0 || TimeCurrent()-lastQuote>10) { Mt4Reject(receipt,"QUOTE_STALE"); return; }

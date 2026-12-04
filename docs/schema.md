@@ -21,7 +21,7 @@ erDiagram
 |---|---|---|
 | users | name, email, password hash, email_verified_at, auth_version, secret/pending secret MFA cifrati, contatore TOTP, recovery hash e nonce/scadenza enrollment, copy_paused | email unique; campi MFA/versione nascosti e non mass-assignable |
 | trading_accounts | user_id, platform, broker, login, name, mode=paper, currency=EUR, status, min/step/limits micros | identità unique user/platform/broker/login; user/id |
-| copy_rules | user_id, master_account_id, follower_account_id, multiplier_bps, symbols JSON, enabled | follower unique; user/master |
+| copy_rules | user_id, master_account_id, follower_account_id, multiplier_bps, symbols JSON, symbol_mappings JSON nullable, enabled | follower unique; user/master; mapping espliciti MT4/MT5 |
 | trade_events | user_id, master_account_id, event_id UUID, payload_hash, position_ref, kind, symbol, side, volume_micros | user/event_id unique; master/position_ref/kind unique |
 | copy_executions | user_id, trade_event_id, copy_rule_id, status pending/simulated/rejected/failed, reason, volume_micros, processed_at | event/rule unique; user/id; user/status/created_at |
 | paper_positions | user_id, copy_rule_id, follower_account_id, position_ref, symbol, side, volume_micros, status | rule/position unique; follower/status |
@@ -36,7 +36,7 @@ erDiagram
 | ctrader_commands | UUID comando, connection/copy ID, kind, payload, status, error_code, broker IDs, timestamp | UUID unique; copy/status per riconciliazione; user/status/created_at |
 | terminal_links | user/account ID, platform/login/server, token_hash, sessione/sequence, lease, ultimo snapshot/risposta | identità broker globale unique; token hash unique e nascosto |
 | terminal_snapshots | link ID, account_state/symbols/positions JSON, continuity_ok, observed_at | uno snapshot autorevole per link |
-| terminal_copies | rule ID, source_position_ref, follower_position_ref, ticket corrente, volumi iniziali/attuali, status | rule/source ref unique |
+| terminal_copies | rule ID, source_position_ref, follower_position_ref, simbolo sorgente e target_symbol nullable congelato, ticket corrente, volumi iniziali/attuali, status | rule/source ref unique; target null legacy usa symbol |
 | terminal_commands | UUID, link/copy ID, kind, payload, magic, status, volumi, consegna/scadenza, queued/dispatched/receipt/confirmed_at_ms | UUID unique, magic delle aperture unique, indici link/status, copy/status, user/status/created_at e user/confirmed_at_ms/id |
 | billing_plans | code/name, prezzo mensile in centesimi, valuta, coppie incluse, quota trade, active, stripe_price_id | code e prezzo Stripe univoci; Free iniziale 1/60 |
 | billing_subscriptions | user/plan, subscription/customer/price provider, snapshot piano, stato, paid_until, scadenza, annullamento, versione sync | subscription provider unique; indice user/status/paid_until |
@@ -52,6 +52,8 @@ erDiagram
 Piani, checkout, abbonamenti, pagamenti ed eventi contengono riferimenti distinti per provider. I precedenti campi Stripe restano nullable per compatibilità; i vincoli provider/identificativo distinguono PayPal e Axerve. Il piano contiene `paypal_plan_id` e `bancasella_enabled` oltre al riferimento Stripe. Il consenso Axerve viene registrato sul checkout e sul mandato; gli esiti e i rinnovi condividono l'owner lock e gli stessi diritti commerciali dei connettori di trading. Il rollback della migrazione multiprovider rifiuta di eliminare questo schema se esistono record non Stripe.
 
 Gli utenti contengono anche `operational_email_enabled` (false) e `operational_email_min_severity` (critical), modificabili soltanto dalla rotta preferenze autorizzata. Ogni avviso conserva l'ultima occorrenza della stessa condizione; la ricomparsa incrementa generation e resetta lettura e accodamento. Il marcatore email e il job cifrato notifications vengono committati sulla stessa connessione database.
+
+`symbol_mappings` associa una famiglia a nomi esatti master/follower; null significa identità. `terminal_copies.symbol` conserva il sorgente, `target_symbol` il follower assegnato alla copia: la gestione delle posizioni non rilegge il target dal mapping corrente. Non serve backfill delle copie precedenti. Il rollback della migrazione rifiuta di eliminare configurazioni alias o binding non identità, anche storici: usare una migrazione correttiva senza perdere il ledger.
 
 I token degli EA non sono password broker: vengono mostrati una sola volta e conservati soltanto come SHA-256. Le credenziali autorizzano esclusivamente un'identità piattaforma/login/server. Le snapshot non contengono password. Il server normalizza i numeri prima di confrontare sequence e magic; i prezzi restano stringhe decimali. Il volume iniziale della copia deriva dal volume eseguito nella ricevuta confermata, distinto da eventuali riduzioni manuali già visibili nello snapshot.
 

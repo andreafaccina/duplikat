@@ -40,6 +40,16 @@ Per lo sviluppo SQLite, web/cache e worker condividono il file. I default `DB_BU
 
 Sospensione globale e regole OFF bloccano nuove aperture al momento dell'elaborazione; non liquidano le posizioni. Le chiusure restano consentite, incluso su conti paper sospesi. Un connettore reale deve distinguere sospensione logica, disconnessione e impossibilità operativa di chiudere. Se la chiusura è in coda prima dell'apertura, attende il suo esito: monitorare i pending e verificare lo stato prima di un requeue manuale.
 
+## Aggiornamento del mapping MT4/MT5 demo
+
+Applicare la migrazione prima del deploy dei processi web/worker. Le nuove colonne sono nullable: i binding legacy continuano a usare lo stesso simbolo. Il rollback rifiuta configurazioni alias o binding non identità, anche storici; non cancellare questi dati per forzarlo. Usare una migrazione correttiva e mantenere il ledger.
+
+Distribuire sorgenti EA1.10 e include common aggiornati senza eliminare journal/receipt. Non basta aggiornare Laravel: i vecchi EA rifiutano i nomi alias. Configurare `DuplikatSymbols` separatamente su master e follower (1–10 nomi esatti, default EURUSD,GBPUSD), verificando che ogni nome esista. Su broker con soli alias sostituire il default prima dell'avvio. Gli EA richiedono valute effettive valide anche sui nomi standard; il backend mantiene soltanto la compatibilità legacy dei nomi standard senza metadata.
+
+Attendere snapshot recenti con valute, contratto e precisione, quindi scegliere la corrispondenza nel drawer regola. Gli alias devono appartenere alla stessa famiglia EURUSD/GBPUSD; prefissi differenti, strumenti generici, conversioni e mapping cTrader restano esclusi. Le nuove aperture sono consentite solo per nomi configurati nell'EA; togliere un nome dalla lista non impedisce chiusure/SLTP delle posizioni già copiate. Non usare il mapping per attribuire una posizione esistente a un simbolo diverso.
+
+Il target della copia resta congelato. Cambi inattesi del simbolo/lato della sorgente richiedono revisione; un cambio di mapping/payload/spec prima del dispatch annulla l'apertura senza consumare quota. Non effettuare retry ciechi. Il collaudo operativo deve verificare apertura, SL/TP, chiusura parziale/completa, riavvio e recupero ricevute tra due demo reali; la compilazione EA e i test con snapshot controllati non sostituiscono tale verifica.
+
 ## Limiti da rimuovere prima del live
 Completare e collaudare l'ambiente live dei connettori e la riconciliazione, test multi-worker su MySQL con failure injection, secret storage gestito, osservabilità infrastrutturale, notifiche esterne e ripristino degli incidenti. Connettori demo, credenziali scoped, MFA e recupero account sono implementati; consegna email e collegamenti broker richiedono ancora collaudo operativo. Il solo test SQLite non dimostra il comportamento dei lock MySQL. La CI include un percorso MySQL 8.4, ma deve essere realmente eseguita nell'ambiente di integrazione.
 

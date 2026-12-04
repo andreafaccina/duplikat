@@ -15,7 +15,7 @@ use Illuminate\Support\Str;
 
 class TerminalCoordinator
 {
-    public function __construct(private Entitlements $entitlements) {}
+    public function __construct(private Entitlements $entitlements, private TerminalSymbolMapping $mapping) {}
 
     /** @var list<int> */
     private array $plannedCommands = [];
@@ -74,8 +74,10 @@ class TerminalCoordinator
                 $this->manage($rule, $copy, $sources->get($copy->source_position_ref), $follower);
             }
             foreach ($sources as $ref => $source) {
+                $pair = $this->mapping->forSource($rule, $source['symbol']);
                 $copy = TerminalCopy::firstOrCreate(['copy_rule_id' => $rule->id, 'source_position_ref' => (string) $ref], [
-                    'user_id' => $userId, 'symbol' => $source['symbol'], 'side' => $source['side'], 'source_initial_volume_micros' => $source['volume_micros'],
+                    'user_id' => $userId, 'symbol' => $source['symbol'], 'target_symbol' => $pair['follower'] ?? $source['symbol'],
+                    'side' => $source['side'], 'source_initial_volume_micros' => $source['volume_micros'],
                 ])->refresh();
                 if ($copy->status !== 'observing' || $this->pending($copy)) {
                     continue;
@@ -89,15 +91,17 @@ class TerminalCoordinator
                 if ($master->account->status !== 'active' || $follower->account->status !== 'active') {
                     $reason = 'account_paused';
                 }
-                if (! in_array($source['symbol'], $rule->symbols, true)) {
+                if (! $pair) {
                     $reason = 'symbol_filtered';
+                } elseif ($pair['follower'] !== $this->mapping->target($copy) || $source['symbol'] !== $copy->symbol) {
+                    $reason = 'symbol_mapping_changed';
                 }
                 if ($source['opened_at'] < max($rule->created_at->getTimestampMs(), now()->subSeconds(30)->getTimestampMs()) || $source['opened_at'] > now()->addSeconds(5)->getTimestampMs()) {
                     $reason = 'stale_or_preexisting_position';
                 }
                 $sourceSpec = collect($master->snapshot->symbols)->firstWhere('name', $source['symbol']);
-                $targetSpec = collect($follower->snapshot->symbols)->firstWhere('name', $source['symbol']);
-                if (! $sourceSpec || ! $targetSpec || $sourceSpec['digits'] !== $targetSpec['digits'] || ! BigDecimal::of($sourceSpec['contract_size'])->isEqualTo($targetSpec['contract_size'])) {
+                $targetSpec = collect($follower->snapshot->symbols)->firstWhere('name', $this->mapping->target($copy));
+                if ($pair && (! $sourceSpec || ! $targetSpec || ! $this->mapping->compatible($sourceSpec, $targetSpec, $pair['canonical'], $source['symbol'], $this->mapping->target($copy)))) {
                     $reason = 'symbol_specification_mismatch';
                 }
                 if ($reason) {
@@ -125,7 +129,7 @@ class TerminalCoordinator
                     continue;
                 }
                 $copy->update(['source_initial_volume_micros' => $source['volume_micros']]);
-                $this->queue($copy, $follower, 'open', $volume, ['symbol' => $source['symbol'], 'side' => $source['side'], 'ticket' => '0', 'stop_loss' => $source['stop_loss'], 'take_profit' => $source['take_profit'], 'magic' => 0]);
+                $this->queue($copy, $follower, 'open', $volume, ['symbol' => $this->mapping->target($copy), 'side' => $source['side'], 'ticket' => '0', 'stop_loss' => $source['stop_loss'], 'take_profit' => $source['take_profit'], 'magic' => 0]);
             }
         }
         TerminalCommand::where('user_id', $userId)->where('status', 'queued')->whereNotIn('id', $this->plannedCommands)
@@ -134,6 +138,11 @@ class TerminalCoordinator
 
     private function manage(CopyRule $rule, TerminalCopy $copy, ?array $source, TerminalLink $follower): void
     {
+        if ($source && ($source['symbol'] !== $copy->symbol || $source['side'] !== $copy->side)) {
+            $copy->update(['status' => 'needs_review']);
+
+            return;
+        }
         $remote = $this->remotePosition($copy, $follower->snapshot->positions);
         if (! $remote && $this->hasPotentialPosition($copy, $follower->snapshot->positions)) {
             $copy->update(['status' => 'needs_review']);
@@ -142,7 +151,7 @@ class TerminalCoordinator
         }
         $desired = 0;
         if ($remote) {
-            $spec = collect($follower->snapshot->symbols)->firstWhere('name', $copy->symbol);
+            $spec = collect($follower->snapshot->symbols)->firstWhere('name', $this->mapping->target($copy));
             if (! $spec) {
                 return;
             }
@@ -178,7 +187,7 @@ class TerminalCoordinator
             $copy->update(['status' => 'source_increased']);
             AuditEntry::create(['user_id' => $copy->user_id, 'action' => 'terminal.source_increased', 'context' => ['copy_id' => $copy->id, 'reason' => 'increment_not_copied']]);
         }
-        $base = ['symbol' => $copy->symbol, 'side' => $copy->side, 'ticket' => $remote['ticket'], 'magic' => $remote['magic'],
+        $base = ['symbol' => $this->mapping->target($copy), 'side' => $copy->side, 'ticket' => $remote['ticket'], 'magic' => $remote['magic'],
             'stop_loss' => $source['stop_loss'] ?? $remote['stop_loss'], 'take_profit' => $source['take_profit'] ?? $remote['take_profit']];
         if ($desired < $remote['volume_micros']) {
             $this->queue($copy, $follower, 'close', $remote['volume_micros'] - $desired, $base);
@@ -224,7 +233,7 @@ class TerminalCoordinator
             return null;
         }
         $matches = array_values(array_filter($positions, function (array $p) use ($open, $copy): bool {
-            if ($p['magic'] !== $open->magic || $p['symbol'] !== $copy->symbol || $p['side'] !== $copy->side) {
+            if ($p['magic'] !== $open->magic || $p['symbol'] !== $this->mapping->target($copy) || $p['side'] !== $copy->side) {
                 return false;
             }
             if ($copy->follower_position_ref) {
@@ -247,7 +256,7 @@ class TerminalCoordinator
     {
         $open = TerminalCommand::where('terminal_copy_id', $copy->id)->where('kind', 'open')->whereIn('status', ['dispatched', 'unknown', 'filled'])->orderBy('id')->first();
 
-        return $open && collect($positions)->contains(fn (array $p): bool => $p['magic'] === $open->magic && $p['symbol'] === $copy->symbol && $p['side'] === $copy->side);
+        return $open && collect($positions)->contains(fn (array $p): bool => $p['magic'] === $open->magic && $p['symbol'] === $this->mapping->target($copy) && $p['side'] === $copy->side);
     }
 
     private function pending(TerminalCopy $copy): bool
