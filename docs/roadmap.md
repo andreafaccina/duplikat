@@ -29,7 +29,7 @@ Questa lista descrive lo stato e le evoluzioni previste. Sono implementati il mo
 - Verifica della firma delle notifiche del provider e deduplicazione: una notifica ripetuta non deve duplicare attivazioni o rinnovi.
 - Contatore mensile dei trade e controllo atomico dei limiti al momento delle nuove aperture, anche con worker concorrenti.
 - Area utente con piano attivo, conti inclusi, consumo mensile, prossima scadenza e storico pagamenti.
-- Avvisi quota all'80% e al raggiungimento del limite implementati per Free e piani paid limitati, inclusi i consumi prenotati; restano gli avvisi sui problemi di rinnovo.
+- Avvisi quota all'80%/limite e avvisi sui problemi di rinnovo implementati sui dati locali, inclusi esiti Axerve incerti e autorizzazioni esplicitamente scadute; restano collaudo delle notifiche reali e gestione dei casi operativi.
 - Audit delle modifiche amministrative ai piani e delle variazioni dei diritti dell'utente.
 
 ## Decisioni applicate e lavoro rimanente
@@ -38,4 +38,4 @@ Questa lista descrive lo stato e le evoluzioni previste. Sono implementati il mo
 - **Periodo applicato:** mese solare UTC per il contatore, distinto dall'addebito mensile Stripe. Una conferma tardiva conserva il mese della prenotazione; cambiare piano non azzera il consumo.
 - **Limite o scadenza:** bloccano nuove aperture non coperte; rimangono possibili chiusure e protezioni. Nessuna tolleranza aggiuntiva per pagamenti non riusciti e nessuna liquidazione automatica. Al downgrade soltanto le prime N regole abilitate possono aprire nuove copie.
 - **Catalogo:** modifiche amministrative valgono per i nuovi checkout; gli abbonamenti esistenti conservano snapshot di prezzo e limiti. Restano da implementare cambi fra due piani paid, prorata e rimborsi automatici. Il portale deve escludere questi cambi.
-- **Provider predisposti:** Stripe Checkout/Customer Portal, PayPal Subscriptions e Gestpay/Axerve First/Next con rinnovo pianificato; tutti inizialmente disattivati e ambienti test/sandbox predefiniti. Nessuna chiamata reale effettuata durante lo sviluppo. Restano collaudo merchant, notifiche email di fatturazione e configurazione fiscale/fatture per il mercato di lancio.
+- **Provider predisposti:** Stripe Checkout/Customer Portal, PayPal Subscriptions e Gestpay/Axerve First/Next con rinnovo pianificato; tutti inizialmente disattivati e ambienti test/sandbox predefiniti. Nessuna chiamata reale effettuata durante lo sviluppo. Restano collaudo merchant, email di ricevute/fatture e configurazione fiscale/fatture per il mercato di lancio.

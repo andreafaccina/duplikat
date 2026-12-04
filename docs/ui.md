@@ -1,5 +1,7 @@
 # UI architecture
 
+Monitoraggio e Abbonamento mostrano un banner rinnovi solo per stati attention, uncertain e authorization_required. I testi precisano che derivano dai dati salvati, senza presentare un esito incerto come rifiuto certo. I tre codici sono riconosciuti anche nel Centro notifiche e portano ad Abbonamento. Con rinnovo incerto viene disabilitato l'invito a nuovi acquisti; non vengono aggiunti retry o flussi di addebito. Risposte legacy senza DTO e stati none/ok non producono banner; questi stati non certificano la verifica remota del pagamento.
+
 La pagina **Report attività** mantiene separati filtri in modifica e filtri applicati. Seleziona un motore per volta, periodo UTC e stato; carica pagine da 50 mediante cursore e scarica il CSV dei filtri applicati, fino a 10.000 righe. Le risposte superate da una richiesta successiva non sostituiscono la pagina corrente. Volume e unità sono mostrati separatamente, senza arrotondare le stringhe decimali del server o presentare un risultato economico. Il vecchio Registro operazioni paper rimane disponibile.
 
 Il download autenticato gestisce gli errori JSON prima del Blob e accetta solo text/csv; il nome del file segue un formato controllato. Gli URL Blob vengono revocati dopo l'uso e una sessione revocata cancella il report, aggiornando il token CSRF. Filtri e download non inviano operazioni di trading.

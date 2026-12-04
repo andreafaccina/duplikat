@@ -80,6 +80,24 @@ class ScanOperationalAlerts extends Command
     {
         return User::query()->where(function (Builder $query): void {
             $query->orWhereExists(function (QueryBuilder $nested): void {
+                $nested->selectRaw('1')->from('billing_renewals')->whereColumn('billing_renewals.user_id', 'users.id')
+                    ->whereIn('status', ['unknown', 'submitting'])->where('due_at', '<=', now('UTC'));
+            });
+            $query->orWhereExists(function (QueryBuilder $nested): void {
+                $nested->selectRaw('1')->from('billing_subscriptions as subscription')->whereColumn('subscription.user_id', 'users.id')
+                    ->whereNotNull('subscription.paid_until')->whereIn('subscription.provider', ['stripe', 'paypal', 'bancasella'])
+                    ->where(function (QueryBuilder $condition): void {
+                        $condition->where(function (QueryBuilder $state): void {
+                            $state->whereIn('subscription.status', ['past_due', 'unpaid', 'paused'])->where('subscription.cancel_at_period_end', false);
+                        })->orWhere(function (QueryBuilder $state): void {
+                            $state->where('subscription.provider', 'bancasella')->where('subscription.provider_status', 'EXPIRED');
+                        });
+                    })->whereNotExists(function (QueryBuilder $newer): void {
+                        $newer->selectRaw('1')->from('billing_subscriptions as newer')->whereColumn('newer.user_id', 'subscription.user_id')
+                            ->whereColumn('newer.id', '>', 'subscription.id');
+                    });
+            });
+            $query->orWhereExists(function (QueryBuilder $nested): void {
                 $nested->selectRaw('1')->from('billing_usage_periods')->whereColumn('billing_usage_periods.user_id', 'users.id')
                     ->where('period_start', now('UTC')->startOfMonth()->toDateString())
                     ->where(function (QueryBuilder $usage): void {

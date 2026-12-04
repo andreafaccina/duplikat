@@ -1,5 +1,7 @@
 # Schema database
 
+Gli avvisi sui rinnovi riusano billing_subscriptions, billing_renewals, billing_mandates e operational_alerts, senza nuove colonne. Le letture scelgono campi pubblici e verificano proprietario e coerenza dei collegamenti; il token del mandato non viene selezionato. Il fingerprint distingue il rinnovo incerto oppure l'abbonamento/periodo pagato delle altre condizioni, con severità fissa per codice. Gli stati commerciali continuano a essere aggiornati soltanto dai servizi di pagamento esistenti.
+
 Il report attività riusa i tre ledger e aggiunge a copy_executions, terminal_commands e ctrader_commands un indice (user_id,created_at,id) per intervallo temporale e cursore. Non crea una tabella report o una copia persistente dei dati. La migrazione inversa elimina soltanto questi indici, senza toccare gli eventi o i comandi.
 
 Le migration in `database/migrations/` sono la fonte eseguibile dello schema.

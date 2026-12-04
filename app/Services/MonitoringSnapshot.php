@@ -5,6 +5,7 @@ namespace App\Services;
 use App\Models\CTraderConnection;
 use App\Models\TerminalLink;
 use App\Services\Billing\QuotaAlerts;
+use App\Services\Billing\RenewalAlerts;
 use Carbon\CarbonImmutable;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Facades\DB;
@@ -19,13 +20,14 @@ class MonitoringSnapshot
 
     private const int LatencySampleLimit = 500;
 
-    public function __construct(private QuotaAlerts $quotaAlerts) {}
+    public function __construct(private QuotaAlerts $quotaAlerts, private RenewalAlerts $renewalAlerts) {}
 
     /** @return array<string, mixed> */
     public function forUser(int $userId): array
     {
         $now = CarbonImmutable::now();
         $billing = $this->quotaAlerts->forUser($userId, $now);
+        $renewal = $this->renewalAlerts->forUser($userId, $now);
         $connections = $this->connections($userId, $now);
         $issues = [];
         foreach ($connections as $connection) {
@@ -56,6 +58,9 @@ class MonitoringSnapshot
         if ($billing['issue'] !== null) {
             $issues[] = $billing['issue'];
         }
+        if ($renewal['issue'] !== null) {
+            $issues[] = $renewal['issue'];
+        }
 
         $attention = count(array_filter($connections, static fn (array $connection): bool => $connection['issues'] !== []));
         $online = count(array_filter($connections, static fn (array $connection): bool => $connection['status'] === 'online'));
@@ -82,6 +87,7 @@ class MonitoringSnapshot
             'connections' => $connections,
             'issues' => $issues,
             'billing_quota' => $billing['quota'],
+            'billing_renewal' => $renewal['renewal'],
             'latency' => $this->latency('terminal_commands', $userId, $now),
             'ctrader_latency' => $this->latency('ctrader_commands', $userId, $now),
         ];

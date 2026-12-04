@@ -6,11 +6,12 @@ use App\Models\OperationalAlert;
 use App\Models\User;
 use App\Notifications\OperationalAlertNotification;
 use App\Services\Billing\QuotaAlerts;
+use App\Services\Billing\RenewalAlerts;
 use Illuminate\Support\Facades\DB;
 
 class OperationalAlertDelivery
 {
-    public function __construct(private QuotaAlerts $quotaAlerts) {}
+    public function __construct(private QuotaAlerts $quotaAlerts, private RenewalAlerts $renewalAlerts) {}
 
     public function available(): bool
     {
@@ -23,7 +24,11 @@ class OperationalAlertDelivery
         return $this->available() && $recipient->hasVerifiedEmail() && $recipient->operational_email_enabled
             && $recipient->id === $alert->user_id && $alert->status === 'active' && $alert->activated_at !== null
             && ($alert->severity === 'critical' || ($alert->severity === 'warning' && $recipient->operational_email_min_severity === 'warning'))
-            && ($alert->source !== 'billing' || $this->quotaAlerts->matches($alert));
+            && ($alert->source !== 'billing' || match ($alert->code) {
+                'billing_quota_near_limit', 'billing_quota_exhausted' => $this->quotaAlerts->matches($alert),
+                'billing_renewal_uncertain', 'billing_renewal_authorization_required', 'billing_renewal_attention' => $this->renewalAlerts->matches($alert),
+                default => false,
+            });
     }
 
     public function enqueue(OperationalAlert $alert): void

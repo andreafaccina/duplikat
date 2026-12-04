@@ -63,6 +63,9 @@ class OperationalAlertNotification extends Notification implements ShouldBeEncry
             'paper_failed' => 'Un’elaborazione paper è stata interrotta dopo l’esaurimento dei tentativi.',
             'billing_quota_near_limit' => 'La quota mensile di aperture copiate è vicina al limite. Include anche le aperture ancora prenotate.',
             'billing_quota_exhausted' => 'La quota mensile di aperture copiate è stata raggiunta o interamente prenotata. Le nuove aperture richiedono quota disponibile; chiusure e protezioni delle posizioni esistenti restano consentite.',
+            'billing_renewal_attention' => 'Il rinnovo dell’abbonamento richiede una verifica. Controlla lo stato del pagamento nella pagina Abbonamento.',
+            'billing_renewal_uncertain' => 'Un rinnovo Banca Sella ha esito incerto. Attendi la verifica del pagamento esistente prima di effettuare un nuovo acquisto.',
+            'billing_renewal_authorization_required' => 'L’autorizzazione al rinnovo Banca Sella risulta scaduta. Controlla la pagina Abbonamento per verificare la copertura e la gestione del rinnovo.',
             default => 'È stata rilevata una segnalazione operativa nel tuo workspace.',
         };
 

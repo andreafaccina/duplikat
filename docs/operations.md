@@ -64,6 +64,14 @@ Le copie conservano nome follower, ID broker dei simboli e lato sorgente. Le cop
 
 Il collaudo su due demo reali deve verificare apertura alias, SL/TP, riduzione parziale, chiusura completa, riavvio e recupero dopo perdita della risposta. I test locali con risposte controllate non verificano il catalogo effettivo del broker, l'esecuzione reale o la latenza. La compatibilità canonica legacy non dimostra l'equivalenza di strumenti alias.
 
+## Avvisi sui rinnovi
+
+Lo scanner include rinnovi Axerve irrisolti già dovuti e ultimi abbonamenti già pagati con stati problematici o autorizzazione esplicitamente EXPIRED. I vecchi alert pending/active rimangono candidati per rilevare il rientro. Le condizioni sono ricavate soltanto dai dati locali, senza avviare sincronizzazioni o richieste provider; webhook o riconciliazioni in ritardo possono quindi rendere il quadro temporaneamente superato.
+
+Un rinnovo submitting viene segnalato dopo oltre 60 secondi e deve poi superare la grace dello scanner; unknown è immediatamente visibile nello snapshot e segue la stessa grace per la notifica persistita. La scansione per utente resta a rotazione, senza un tempo massimo di attivazione garantito. Prima dell'email viene verificato nuovamente il problema corrente. Il ripristino di un pagamento non viene eseguito dallo scanner: esaminare il ledger e la richiesta originale nel provider prima di intervenire, senza eliminare record o forzare nuovi addebiti.
+
+La scadenza temporale della copertura, senza uno stato che provi un problema, non genera un allarme di pagamento fallito. L'autorizzazione Axerve scaduta è distinta dalla disdetta volontaria. Gli addebiti incerti restano da verificare anche dopo una disdetta e non sono superati automaticamente da un nuovo abbonamento. Nessuna modifica è stata apportata alla concessione dei diritti o alla politica degli addebiti.
+
 ## Report ed esportazioni
 
 Distribuire la migrazione degli indici proprietario/created_at/ID sui tre ledger prima del nuovo codice. Il rollback elimina soltanto gli indici, senza toccare lo storico. Le query leggono una fonte per volta, fino a 31 giorni, con cursore da 50 e CSV massimo 10.000 righe. Un risultato più ampio riceve 422 prima del download; per oltrepassare il limite serve un futuro processo asincrono, non un aumento illimitato del timeout HTTP.

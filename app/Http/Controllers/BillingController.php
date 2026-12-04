@@ -9,12 +9,13 @@ use App\Models\BillingSubscription;
 use App\Services\Billing\Entitlements;
 use App\Services\Billing\PaymentManager;
 use App\Services\Billing\ProviderRegistry;
+use App\Services\Billing\RenewalAlerts;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 
 class BillingController extends Controller
 {
-    public function index(Request $request, ProviderRegistry $registry, Entitlements $entitlements): JsonResponse
+    public function index(Request $request, ProviderRegistry $registry, Entitlements $entitlements, RenewalAlerts $renewalAlerts): JsonResponse
     {
         $userId = $request->user()->id;
         $subscription = BillingSubscription::where('user_id', $userId)->latest('id')->first();
@@ -39,6 +40,7 @@ class BillingController extends Controller
             'configured' => collect($providers)->contains('available', true), 'stripe_mode' => config('billing.stripe.mode'),
             'providers' => $providers, 'plans' => $plans,
             'entitlement' => $entitlements->summary($userId),
+            'renewal' => $renewalAlerts->forUser($userId)['renewal'],
             'subscription' => $subscription?->only(['provider', 'provider_status', 'status', 'paid_until', 'current_period_end', 'cancel_at_period_end', 'plan_snapshot']),
             'invoices' => BillingInvoice::where('user_id', $userId)->latest('id')->limit(50)->get(['id', 'provider', 'amount_paid', 'currency', 'status', 'paid_at', 'hosted_invoice_url', 'created_at']),
             'pending_checkout' => $pending ? ['provider' => $pending->provider, 'plan_id' => $pending->billing_plan_id, 'idempotency_key' => $pending->request_key, 'status' => $pending->status, 'expires_at' => $pending->expires_at, 'url' => $pending->url,
