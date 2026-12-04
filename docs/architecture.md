@@ -92,6 +92,12 @@ PayPal e Stripe gestiscono le loro ricorrenze. Axerve richiede First autenticata
 
 Per il gateway live: mTLS/service identity, token scoped account, replay protection, sequence per conto, inbox/outbox persistente, lease e fencing dei connettori. Dopo timeout broker stato unknown, riconciliare prima di risottomettere; clientOrderId non implica deduplicazione lato broker. Conservare legami ordine/deal/posizione, partial fill e close proporzionali. Separare demo/live, clock sync, freshness quotes/equity, circuit breaker, kill switch operativo e disaster recovery.
 
+## Report delle attività
+
+Il servizio `ExecutionReports` legge una fonte per richiesta con join e colonne esplicite; verifica l'utente anche su copia/evento, regola e conti. Filtro UTC fino a 31 giorni, ordinamento data/ID e indici proprietario/data/ID permettono pagine a cursore da 50. Il CSV materializza al massimo 10.001 righe selezionate e rifiuta il superamento di 10.000 prima degli header: le righe materializzate restano limitate al perimetro MVP, mentre durata e costo delle query vanno misurati su dati rappresentativi. Non mantiene una transazione durante il download né chiama broker o provider. Esportazioni più estese richiedono in futuro job dedicati, storage privato e scadenza degli artefatti.
+
+La rappresentazione usa i binding simbolo delle copie demo e volumi nei rispettivi formati, senza ricostruire lotti cTrader da metadata correnti. Nomi conto e stati possono cambiare; il report non è uno snapshot contabile permanente e non calcola P&L. Errori interni e payload non entrano nel DTO. Il frontend conserva separatamente filtri in modifica e filtri applicati, gestisce cursori e download autenticati, e cancella i dati quando perde la sessione.
+
 ## Crescita e capacità
 Il monitoraggio calcola distribuzioni separate per comandi MT4/MT5 e cTrader, con finestre di conferma da 24 ore e massimo 500 campioni validi per fonte. I timestamp cTrader epoch-ms sono registrati nei commit già necessari: ingresso nella procedura di invio, comando predisposto prima della richiesta API e prima conferma verificata. Non aggiungono chiamate broker e non comprendono il tempo prima dell'osservazione master. Risposte perse e riconciliazioni possono allungare il tempo di conferma; gli esiti ancora incerti e i dati legacy incompleti non diventano campioni. Le misure server non provano latenza broker o capacità sotto carico reale.
 

@@ -64,6 +64,14 @@ Le copie conservano nome follower, ID broker dei simboli e lato sorgente. Le cop
 
 Il collaudo su due demo reali deve verificare apertura alias, SL/TP, riduzione parziale, chiusura completa, riavvio e recupero dopo perdita della risposta. I test locali con risposte controllate non verificano il catalogo effettivo del broker, l'esecuzione reale o la latenza. La compatibilità canonica legacy non dimostra l'equivalenza di strumenti alias.
 
+## Report ed esportazioni
+
+Distribuire la migrazione degli indici proprietario/created_at/ID sui tre ledger prima del nuovo codice. Il rollback elimina soltanto gli indici, senza toccare lo storico. Le query leggono una fonte per volta, fino a 31 giorni, con cursore da 50 e CSV massimo 10.000 righe. Un risultato più ampio riceve 422 prima del download; per oltrepassare il limite serve un futuro processo asincrono, non un aumento illimitato del timeout HTTP.
+
+Il report esclude credenziali, payload ed errori interni e non modifica il ledger. Verifica proprietario su record e collegamenti. Il CSV materializza un insieme limitato prima dello streaming, con campi scelti e senza transazioni mantenute durante il download; stati e nomi correnti non sono uno snapshot contabile permanente. Le misure di memoria, il piano query e il costo degli indici su MySQL con dati rappresentativi restano da verificare. Il percorso di copia non chiama il servizio report.
+
+I testi con prefissi formula o controlli iniziali sono esportati con TAB e quoting standard, secondo le indicazioni [OWASP CSV Injection](https://community.owasp.org/attacks/CSV_Injection). Il TAB è parte del dato; il comportamento dopo trasformazioni o nuovi salvataggi dipende dal programma di foglio elettronico. Per importazioni automatiche trattare questi campi come testo. Non considerare i volumi richiesti una prova dei fill o un calcolo dei risultati economici.
+
 ## Limiti da rimuovere prima del live
 Completare e collaudare l'ambiente live dei connettori e la riconciliazione, test multi-worker su MySQL con failure injection, secret storage gestito, osservabilità infrastrutturale, notifiche esterne e ripristino degli incidenti. Connettori demo, credenziali scoped, MFA e recupero account sono implementati; consegna email e collegamenti broker richiedono ancora collaudo operativo. Il solo test SQLite non dimostra il comportamento dei lock MySQL. La CI include un percorso MySQL 8.4, ma deve essere realmente eseguita nell'ambiente di integrazione.
 

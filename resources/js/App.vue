@@ -1,6 +1,6 @@
 <script setup>
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue';
-import { api } from './api';
+import { api, download } from './api';
 const user = ref(null), loading = ref(true), busy = ref(false), error = ref(''), success = ref('');
 const page = ref('cockpit'), register = ref(false), panel = ref(null), editId = ref(null);
 const data = ref({ accounts: [], rules: [], positions: [], stats: {} });
@@ -22,6 +22,11 @@ const recurringConsents = reactive(new Map());
 const terminal = reactive({ name: '', platform: 'mt5', login: '', server: '', maxOrder: 1, maxExposure: 5 });
 const terminalServerUrl = window.location.origin;
 const executions = ref([]), nextExecutions = ref(null), audits = ref([]), nextAudit = ref(null);
+const defaultReportFilters = () => { const today = new Date().toISOString().slice(0, 10); return { source: 'paper', date_from: `${today.slice(0, 7)}-01`, date_to: today, status: '' }; };
+const reportFilters = reactive(defaultReportFilters()), reportAppliedFilters = ref(null), reportRows = ref([]), nextReportCursor = ref(null);
+const reportsLoaded = ref(false), reportsLoading = ref(false), reportsFailed = ref(false), reportExporting = ref(false), reportExportLimit = ref(10000);
+const reportStatusSets = reactive({ paper: ['pending', 'simulated', 'rejected', 'failed'], terminals: ['queued', 'dispatched', 'unknown', 'filled', 'rejected', 'retry_requested', 'superseded'], ctrader: ['prepared', 'submitting', 'submitted', 'accepted', 'partially_filled', 'unknown', 'filled', 'rejected', 'retry_requested', 'superseded'] });
+let reportRequestVersion = 0, reportSessionVersion = 0;
 const auth = reactive({ name: '', email: '', password: '', password_confirmation: '' });
 const securityLinks = (() => {
     const url = new URL(window.location.href), params = url.searchParams;
@@ -63,7 +68,7 @@ const ruleMappingDraft = reactive({ EURUSD: { master: '', follower: '' }, GBPUSD
 let ruleMappingRequestVersion = 0;
 const event = reactive({ master_account_id: '', position_ref: '', symbol: 'EURUSD', side: 'buy', lots: 0.1 });
 const symbols = ['EURUSD', 'GBPUSD'];
-const nav = [{ key: 'cockpit', label: 'Cockpit', icon: 'grid-1x2' }, { key: 'accounts', label: 'Conti di trading', icon: 'wallet2' }, { key: 'ctrader', label: 'cTrader demo', icon: 'plug' }, { key: 'terminals', label: 'MT4 / MT5 demo', icon: 'pc-display' }, { key: 'rules', label: 'Impostazioni copia', icon: 'sliders' }, { key: 'activity', label: 'Registro operazioni', icon: 'activity' }, { key: 'monitoring', label: 'Monitoraggio', icon: 'broadcast' }, { key: 'billing', label: 'Abbonamento', icon: 'credit-card' }, { key: 'security', label: 'Sicurezza account', icon: 'shield-lock' }, { key: 'audit', label: 'Audit configurazione', icon: 'shield-check' }, { key: 'billing-plans', label: 'Amministrazione piani', icon: 'gear' }];
+const nav = [{ key: 'cockpit', label: 'Cockpit', icon: 'grid-1x2' }, { key: 'accounts', label: 'Conti di trading', icon: 'wallet2' }, { key: 'ctrader', label: 'cTrader demo', icon: 'plug' }, { key: 'terminals', label: 'MT4 / MT5 demo', icon: 'pc-display' }, { key: 'rules', label: 'Impostazioni copia', icon: 'sliders' }, { key: 'activity', label: 'Registro operazioni', icon: 'activity' }, { key: 'reports', label: 'Report attività', icon: 'file-earmark-spreadsheet' }, { key: 'monitoring', label: 'Monitoraggio', icon: 'broadcast' }, { key: 'billing', label: 'Abbonamento', icon: 'credit-card' }, { key: 'security', label: 'Sicurezza account', icon: 'shield-lock' }, { key: 'audit', label: 'Audit configurazione', icon: 'shield-check' }, { key: 'billing-plans', label: 'Amministrazione piani', icon: 'gear' }];
 const visibleNav = computed(() => nav.filter(item => item.key !== 'billing-plans' || user.value?.is_admin));
 const title = computed(() => nav.find(n => n.key === page.value)?.label);
 const accountName = id => data.value.accounts.find(a => a.id === id)?.name || `Conto #${id}`;
@@ -72,6 +77,15 @@ const time = value => new Date(value).toLocaleString('it-IT');
 const milliseconds = value => value == null ? '—' : `${Number(value).toLocaleString('it-IT')} ms`;
 const money = (amount, currency) => Number.isSafeInteger(Number(amount)) && ['eur', 'usd', 'gbp'].includes(String(currency).toLowerCase()) ? new Intl.NumberFormat('it-IT', { style: 'currency', currency: currency.toUpperCase() }).format(Number(amount) / 100) : '—';
 const utcDate = value => value ? new Date(value).toLocaleDateString('it-IT', { timeZone: 'UTC' }) : '—';
+const reportSources = { paper: 'Paper', terminals: 'MT4 / MT5 demo', ctrader: 'cTrader demo' };
+const reportStatusLabel = value => ({ pending: 'In coda', simulated: 'Simulata', failed: 'Errore elaborazione', ...commandStatus }[value] || value);
+const reportFiltersDirty = computed(() => !reportAppliedFilters.value || ['source', 'date_from', 'date_to', 'status'].some(key => (reportFilters[key] || '') !== (reportAppliedFilters.value[key] || '')));
+const reportVolume = row => {
+    if (row.volume == null) return '—';
+    const [whole, fraction = ''] = String(row.volume).split('.'), decimals = fraction.replace(/0+$/, '');
+    return `${whole.replace(/\B(?=(\d{3})+(?!\d))/g, '.')}${decimals ? `,${decimals}` : ''} ${row.volume_unit === 'broker_units' ? 'unità broker' : 'lotti'}`;
+};
+const reportUtcTime = value => new Date(value).toLocaleString('it-IT', { timeZone: 'UTC' });
 const quotaTotal = computed(() => Number(billing.value.entitlement?.used || 0) + Number(billing.value.entitlement?.reserved || 0));
 const quotaLimit = computed(() => billing.value.entitlement?.monthly_trade_limit ?? null);
 const quotaPercent = computed(() => quotaLimit.value == null ? 0 : Math.min(100, Math.round(quotaTotal.value / Math.max(1, quotaLimit.value) * 100)));
@@ -213,6 +227,8 @@ watch(page, () => { terminalToken.value = ''; cancelSubscriptionConfirmation.val
 watch(billingProvider, () => { recurringConsents.clear(); });
 watch(user, value => { if (!value) { terminalToken.value = ''; panel.value = null; checkoutRequests.clear(); recurringConsents.clear(); billing.value = { configured: false, stripe_mode: 'test', plans: [], entitlement: null, subscription: null, invoices: [] }; billingLoaded.value = false; billingPlans.value = []; billingPlansLoaded.value = false; billingProviders.value = []; billingProvidersLoaded.value = false; cancelSubscriptionConfirmation.value = false; } });
 watch(page, (value, previous) => { if (previous === 'security' && value !== 'security') clearAccountSecrets(); });
+watch(page, (value, previous) => { if (previous === 'reports' && value !== 'reports') { reportRequestVersion++; reportsLoading.value = false; } });
+watch(() => reportFilters.source, () => { reportFilters.status = ''; });
 watch(user, value => { if (!value) { clearAccountSecrets(); securityLoaded.value = false; auth.password = ''; auth.password_confirmation = ''; } });
 watch(user, value => { if (!value) { monitoring.value = null; monitoringFailed.value = false; } });
 watch(() => user.value?.id, (value, previous) => {
@@ -221,6 +237,9 @@ watch(() => user.value?.id, (value, previous) => {
         operationalAlerts.value = []; nextAlertCursor.value = null; unreadAlertCount.value = 0; alertsLoaded.value = false; alertsFailed.value = false;
         alertNotice.value = ''; alertActionError.value = ''; alertPreferences.value = null; alertPreferencesFailed.value = false; alertPreferencesNotice.value = ''; alertPreferencesError.value = '';
         Object.assign(alertPreferenceDraft, { email_enabled: false, email_min_severity: 'critical' });
+        reportSessionVersion++; reportRequestVersion++; reportRows.value = []; nextReportCursor.value = null; reportAppliedFilters.value = null;
+        reportsLoaded.value = false; reportsLoading.value = false; reportsFailed.value = false; reportExporting.value = false;
+        Object.assign(reportFilters, defaultReportFilters());
     }
 });
 watch(recoveryLogin, () => { challenge.code = ''; challenge.recovery_code = ''; });
@@ -531,6 +550,42 @@ async function disconnectCtrader() {
 async function retryCtraderCommand(command) {
     await run(async () => { await api(`/ctrader/commands/${command.id}/retry`, 'POST'); await loadCtrader(); }, 'Rivalutazione abilitata. Il prossimo ciclo userà lo stato corrente della posizione, senza reinviare il vecchio comando.');
 }
+function reportQuery(filters, cursor = null) {
+    const query = new URLSearchParams({ source: filters.source, date_from: filters.date_from, date_to: filters.date_to });
+    if (filters.status) query.set('status', filters.status);
+    if (cursor) query.set('cursor', cursor);
+    return query.toString();
+}
+async function loadReports(append = false) {
+    if (append && (!nextReportCursor.value || reportFiltersDirty.value)) return;
+    const filters = append ? { ...reportAppliedFilters.value } : { ...reportFilters };
+    const cursor = append ? nextReportCursor.value : null, version = ++reportRequestVersion, session = reportSessionVersion, ownerId = user.value?.id;
+    const current = () => version === reportRequestVersion && session === reportSessionVersion && user.value?.id === ownerId && page.value === 'reports';
+    reportsLoading.value = true; reportsFailed.value = false;
+    if (!append) nextReportCursor.value = null;
+    try {
+        const result = await api(`/execution-reports?${reportQuery(filters, cursor)}`);
+        if (!current()) return;
+        reportRows.value = append ? [...new Map([...reportRows.value, ...result.data].map(row => [row.id, row])).values()] : result.data;
+        reportAppliedFilters.value = { ...result.filters }; nextReportCursor.value = result.next_cursor;
+        reportStatusSets[result.filters.source] = result.statuses; reportExportLimit.value = result.export_limit; reportsLoaded.value = true;
+    } catch (failure) {
+        if (session === reportSessionVersion && user.value?.id === ownerId && failure.status === 401) { user.value = null; throw failure; }
+        if (current()) { reportsFailed.value = true; throw failure; }
+    } finally { if (current()) reportsLoading.value = false; }
+}
+async function exportReports() {
+    if (!reportsLoaded.value || reportsFailed.value || reportFiltersDirty.value || !reportAppliedFilters.value) return;
+    const filters = { ...reportAppliedFilters.value }, session = reportSessionVersion, ownerId = user.value?.id, version = reportRequestVersion;
+    reportExporting.value = true;
+    try {
+        const file = await download(`/execution-reports/export?${reportQuery(filters)}`, `duplikat-${filters.source}-${filters.date_from}-${filters.date_to}.csv`);
+        if (session !== reportSessionVersion || user.value?.id !== ownerId || version !== reportRequestVersion || page.value !== 'reports') return;
+        const url = URL.createObjectURL(file.blob), anchor = document.createElement('a');
+        try { anchor.href = url; anchor.download = file.filename; document.body.appendChild(anchor); anchor.click(); }
+        finally { anchor.remove(); URL.revokeObjectURL(url); }
+    } finally { if (session === reportSessionVersion) reportExporting.value = false; }
+}
 async function loadActivity(append = false) {
     const result = await api(`/executions${append && nextExecutions.value ? `?cursor=${encodeURIComponent(nextExecutions.value)}` : ''}`);
     executions.value = append ? [...executions.value, ...result.data] : result.data; nextExecutions.value = result.next_cursor;
@@ -546,7 +601,7 @@ async function run(fn, message = '') {
     catch (e) { error.value = e.message; if (e.status === 401) user.value = null; }
     finally { busy.value = false; }
 }
-async function navigate(key) { if (key === 'monitoring' && busy.value) return; if (key === 'billing-plans' && !user.value?.is_admin) return; page.value = key; await run(async () => { if (key === 'activity') await loadActivity(); if (key === 'audit') await loadAudit(); if (key === 'ctrader') await loadCtrader(); if (key === 'terminals') await loadTerminals(); if (key === 'billing') await loadBilling(); if (key === 'billing-plans') await loadBillingPlans(); if (key === 'security') await loadSecurity(); if (key === 'monitoring') await refreshMonitoringPage(); }); }
+async function navigate(key) { if (key === 'monitoring' && busy.value) return; if (key === 'billing-plans' && !user.value?.is_admin) return; page.value = key; await run(async () => { if (key === 'activity') await loadActivity(); if (key === 'reports') await loadReports(); if (key === 'audit') await loadAudit(); if (key === 'ctrader') await loadCtrader(); if (key === 'terminals') await loadTerminals(); if (key === 'billing') await loadBilling(); if (key === 'billing-plans') await loadBillingPlans(); if (key === 'security') await loadSecurity(); if (key === 'monitoring') await refreshMonitoringPage(); }); }
 async function signIn() {
     await run(async () => {
         let result;
@@ -740,6 +795,21 @@ onUnmounted(() => { clearAccountSecrets(); reset.token = ''; verificationLink.va
                 </template>
                 <section v-if="page === 'accounts'" class="surface"><div class="section-heading"><div><h2>I tuoi conti</h2><p>I conti paper usano specifiche simulate; i demo sono autorizzati tramite cTrader o gli Expert Advisor MT4/MT5.</p></div></div><div v-if="!data.accounts.length" class="empty-state"><i aria-hidden="true" class="bi bi-wallet2"></i><h3>Aggiungi il tuo primo conto.</h3><p>Non sono richieste credenziali broker per la simulazione.</p><button class="btn btn-primary" @click="showPanel('account')">Aggiungi conto paper</button></div><div v-else class="table-responsive"><table class="table"><thead><tr><th>Conto</th><th>Piattaforma / broker</th><th>Ambiente / stato</th><th>Limite ordine</th><th>Esposizione max.</th><th>Azioni</th></tr></thead><tbody><tr v-for="a in data.accounts" :key="a.id"><td><strong>{{ a.name }}</strong><small class="d-block text-secondary">#{{ a.login }}</small></td><td>{{ a.platform.toUpperCase() }}<small class="d-block text-secondary">{{ a.broker }}</small></td><td><small class="account-mode-label">{{ modeLabel(a.mode) }}</small><span :class="['status-tag', a.status === 'active' ? 'enabled' : 'disabled']">{{ a.status === 'active' ? 'Abilitato' : 'Sospeso' }}</span></td><td>{{ lots(a.max_order_micros) }} lotti</td><td>{{ lots(a.max_exposure_micros) }} lotti</td><td><div class="d-flex gap-2"><button class="btn btn-sm btn-outline-secondary" @click="showPanel('account', a)">Limiti</button><button class="icon-btn" :disabled="busy" :aria-label="a.status === 'active' ? 'Sospendi conto' : 'Abilita conto'" @click="toggleAccount(a)"><i aria-hidden="true" :class="`bi bi-${a.status === 'active' ? 'pause' : 'play'}-circle`"></i></button></div></td></tr></tbody></table></div></section>
                 <section v-if="page === 'rules'" class="surface"><div class="section-heading"><div><h2>Impostazioni master / follower</h2><p>Un master per follower. La disattivazione blocca solo le nuove aperture.</p></div></div><div v-if="!data.rules.length" class="empty-state"><i aria-hidden="true" class="bi bi-sliders"></i><h3>Scegli come copiare.</h3><p>Collega i conti e imposta moltiplicatore e simboli consentiti.</p><button class="btn btn-primary" @click="showPanel('rule')">Nuova regola</button></div><div v-else class="table-responsive"><table class="table"><thead><tr><th>Master</th><th>Follower</th><th>Dimensionamento</th><th>Filtro simboli</th><th>Stato</th><th></th></tr></thead><tbody><tr v-for="r in data.rules" :key="r.id"><td class="fw-semibold">{{ accountName(r.master_account_id) }}</td><td>{{ accountName(r.follower_account_id) }}</td><td>× {{ (r.multiplier_bps / 10000).toFixed(4) }}</td><td>{{ r.symbols.join(', ') }}<small v-for="mapping in ruleMappingSummary(r)" :key="mapping" class="d-block text-secondary">{{ mapping }}</small></td><td><button :class="['status-toggle', { on: r.enabled }]" :disabled="busy" :aria-pressed="r.enabled" @click="toggleRule(r)">{{ r.enabled ? 'ON' : 'OFF' }}</button></td><td><button class="btn btn-sm btn-outline-secondary" @click="showPanel('rule', r)">Configura</button></td></tr></tbody></table></div><div class="feature-note"><i aria-hidden="true" class="bi bi-info-circle"></i> Le capacità dipendono dal connettore: i demo gestiscono posizioni market e SL/TP. Il mapping esplicito degli alias è disponibile per MT4/MT5 e cTrader demo. Reverse trading e copia degli ordini pendenti non sono disponibili.</div></section>
+                <section v-if="page === 'reports'" class="surface">
+                    <div class="section-heading"><div><h2>Storico per motore</h2><p>Consulta ed esporta le attività registrate per le tue coppie di copia.</p></div><button class="btn btn-outline-secondary btn-sm" :disabled="busy || !reportsLoaded || reportsFailed || reportFiltersDirty" @click="run(exportReports, 'File CSV pronto per il download.')"><i class="bi bi-download" aria-hidden="true"></i> {{ reportExporting ? 'Preparazione CSV…' : 'Esporta CSV' }}</button></div>
+                    <form class="px-4 pb-4" aria-label="Filtri report attività" @submit.prevent="run(() => loadReports())">
+                        <fieldset class="row g-3" :disabled="busy"><div class="col-12 col-md-3"><label class="field mb-0">Motore<select v-model="reportFilters.source" class="form-select"><option v-for="(label, source) in reportSources" :key="source" :value="source">{{ label }}</option></select></label></div><div class="col-6 col-md-3"><label class="field mb-0">Dal giorno (UTC)<input v-model="reportFilters.date_from" type="date" class="form-control" required></label></div><div class="col-6 col-md-3"><label class="field mb-0">Al giorno (UTC)<input v-model="reportFilters.date_to" type="date" class="form-control" required></label></div><div class="col-12 col-md-3"><label class="field mb-0">Stato<select v-model="reportFilters.status" class="form-select"><option value="">Tutti gli stati</option><option v-for="status in reportStatusSets[reportFilters.source]" :key="status" :value="status">{{ reportStatusLabel(status) }}</option></select></label></div><div class="col-12"><button class="btn btn-primary" type="submit">Applica filtri</button></div></fieldset>
+                        <p class="help-text mb-0 mt-3">Seleziona al massimo 31 giorni, estremi inclusi. Il CSV comprende fino a {{ reportExportLimit.toLocaleString('it-IT') }} righe dei filtri applicati; per report più ampi restringi il periodo o lo stato.</p>
+                        <p v-if="reportsLoaded && reportFiltersDirty" class="help-text mb-0 mt-2" role="status">Filtri modificati: premi Applica filtri per aggiornare l'elenco e l'esportazione.</p>
+                    </form>
+                    <p v-if="reportsLoading" class="px-4 text-secondary" role="status">Caricamento del report…</p>
+                    <p v-if="reportsFailed" class="px-4 text-secondary" role="status">{{ reportsLoaded ? 'Aggiornamento non riuscito. Restano visibili i dati dei filtri applicati in precedenza.' : 'Report non disponibile. Controlla i filtri e riprova.' }}</p>
+                    <p v-if="reportsLoaded && reportAppliedFilters" class="px-4 text-secondary small">Filtri applicati: {{ reportSources[reportAppliedFilters.source] }} · dal {{ utcDate(reportAppliedFilters.date_from) }} al {{ utcDate(reportAppliedFilters.date_to) }} · UTC · {{ reportAppliedFilters.status ? reportStatusLabel(reportAppliedFilters.status) : 'Tutti gli stati' }}.</p>
+                    <div v-if="reportsLoaded && !reportRows.length" class="compact-empty">Nessuna attività nei filtri applicati.</div>
+                    <div v-if="reportRows.length" class="table-responsive"><table class="table" aria-label="Report attività di copia"><thead><tr><th>Data UTC / riferimento</th><th>Master / follower</th><th>Azione / lato</th><th>Simbolo master / follower</th><th>Volume nel registro</th><th>Stato</th></tr></thead><tbody><tr v-for="row in reportRows" :key="`${row.source}:${row.id}`"><td class="text-nowrap"><time :datetime="row.occurred_at">{{ reportUtcTime(row.occurred_at) }}</time><small class="d-block text-secondary">#{{ row.id }} · Regola #{{ row.rule_id }}</small></td><td><strong>{{ row.master_name }}</strong><small class="d-block text-secondary">{{ row.follower_name }}</small></td><td>{{ commandKind[row.action] || row.action }}<small class="d-block text-secondary">{{ row.side === 'buy' ? 'BUY' : row.side === 'sell' ? 'SELL' : '—' }}</small></td><td>{{ row.source_symbol || '—' }} → {{ row.target_symbol || '—' }}</td><td class="text-nowrap">{{ reportVolume(row) }}</td><td><span :class="['status-tag', ['simulated', 'filled'].includes(row.status) ? 'enabled' : ['rejected', 'failed', 'unknown'].includes(row.status) ? 'rejected' : 'disabled']">{{ reportStatusLabel(row.status) }}</span></td></tr></tbody></table></div>
+                    <button v-if="nextReportCursor" class="btn btn-outline-secondary m-3" :disabled="busy || reportFiltersDirty || reportsFailed" @click="run(() => loadReports(true))">Carica attività precedenti</button>
+                    <div class="feature-note">Il volume proviene dal registro: lotti per paper e MT4/MT5, unità broker per cTrader. I comandi riportano il volume richiesto; una modifica SL/TP non ha volume. Il report non calcola utili o perdite e non attesta i singoli fill del broker.</div>
+                </section>
                 <section v-if="page === 'activity'" class="surface"><div class="section-heading"><div><h2>Registro delle esecuzioni</h2><p>Ordini simulati, rifiuti del motore di rischio ed errori di elaborazione.</p></div><button class="btn btn-outline-secondary btn-sm" :disabled="busy" @click="run(() => loadActivity())">Aggiorna</button></div><div v-if="!executions.length" class="compact-empty">Nessuna esecuzione. Crea una regola e simula un evento master.</div><div v-else class="table-responsive"><table class="table"><thead><tr><th>Data</th><th>Posizione / evento</th><th>Follower</th><th>Simbolo</th><th>Lotti</th><th>Esito</th></tr></thead><tbody><tr v-for="e in executions" :key="e.id"><td class="text-nowrap">{{ time(e.created_at) }}</td><td>{{ e.event.position_ref }}<small class="d-block text-secondary">{{ e.event.kind === 'open' ? 'Apertura' : 'Chiusura' }} · {{ e.event.side.toUpperCase() }}</small></td><td>{{ accountName(e.rule.follower_account_id) }}</td><td>{{ e.event.symbol }}</td><td>{{ e.volume_micros ? lots(e.volume_micros) : '—' }}</td><td><span :class="['status-tag', e.status === 'simulated' ? 'enabled' : ['rejected', 'failed'].includes(e.status) ? 'rejected' : 'disabled']">{{ { simulated: 'Simulata', pending: 'In coda', rejected: 'Rifiutata', failed: 'Errore elaborazione' }[e.status] }}</span><small v-if="e.reason" class="d-block text-secondary mt-1">{{ reason[e.reason] || e.reason }}</small></td></tr></tbody></table></div><button v-if="nextExecutions" class="btn btn-outline-secondary m-3" :disabled="busy" @click="run(() => loadActivity(true))">Carica precedenti</button></section>
                 <section v-if="page === 'audit'" class="surface"><div class="section-heading"><div><h2>Traccia delle configurazioni</h2><p>Modifiche ai conti, regole ed eventi accettati.</p></div></div><div v-if="!audits.length" class="compact-empty">Nessuna modifica registrata.</div><div v-else class="table-responsive"><table class="table"><thead><tr><th>Data</th><th>Azione</th><th>Dettagli</th></tr></thead><tbody><tr v-for="a in audits" :key="a.id"><td>{{ time(a.created_at) }}</td><td>{{ a.action }}</td><td><code>{{ JSON.stringify(a.context) }}</code></td></tr></tbody></table></div><button v-if="nextAudit" class="btn btn-outline-secondary m-3" :disabled="busy" @click="run(() => loadAudit(true))">Carica precedenti</button></section>
                 <template v-if="page === 'billing'">

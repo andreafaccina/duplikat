@@ -13,10 +13,19 @@ Il cockpit riprende l'organizzazione funzionale di trade-copier.com: conti, mast
 - Regole master/follower, moltiplicatore di volume, filtro simboli, limiti e sospensione.
 - Aperture e chiusure complete, fanout, queue transazionale, deduplicazione eventi, replay e tracciamento posizioni.
 - Ledger delle esecuzioni e audit delle configurazioni con isolamento per proprietario.
+- Report attività per paper, MT4/MT5 e cTrader, con filtri UTC, paginazione ed esportazione CSV limitata.
 - Monitoraggio dei propri collegamenti, esiti incerti, attese prolungate, errori paper e tempi MT4/MT5 e cTrader misurati dal server.
 - Migrazioni, Docker Compose Linux, CI SQLite/MySQL e test backend/browser.
 
 **Non implementato:** ambiente live di trading, copia degli ordini pendenti, netting, incrementi di volume sulla stessa posizione master, copia incrociata cTrader↔MetaTrader, mapping di strumenti fuori dalle famiglie EURUSD/GBPUSD e rischio monetario. MT4/MT5 e cTrader demo supportano mapping espliciti degli alias Forex descritti sotto. Il form manuale crea conti paper; cTrader si importa tramite OAuth, MT4/MT5 si collegano dalla pagina terminali. Il piano Free viene applicato ai tre motori; i pagamenti richiedono configurazione e collaudo dei merchant.
+
+## Report delle attività
+
+La pagina **Report attività** consulta una fonte per volta: paper, comandi MT4/MT5 oppure comandi cTrader. I filtri comprendono periodo UTC, fino a 31 giorni inclusivi, e stato. Il periodo iniziale va dall'inizio del mese UTC a oggi. I risultati sono ordinati dal più recente, con cursore da 50 righe; il CSV usa tutti i risultati dei filtri applicati, fino a 10.000 righe. Un report più ampio viene rifiutato prima del download: restringere il periodo o lo stato. Sono consentiti cinque tentativi di esportazione al minuto per utente.
+
+Ogni riga riporta azione, stato, conti master/follower, simboli assegnati alla copia, lato e volume nel registro. Paper e MT4/MT5 mostrano lotti; cTrader mostra unità broker, senza ricostruire lotti storici dalle specifiche attuali. I comandi conservano il volume richiesto e le modifiche SL/TP non hanno un volume. La consultazione non calcola utili/perdite, non certifica fill broker e non reinvia operazioni. I nomi dei conti provengono dalla configurazione attuale, mentre i simboli delle copie demo usano i binding salvati all'apertura.
+
+Il report e il CSV verificano il proprietario anche sui dati collegati. Espongono campi selezionati senza payload, credenziali, login broker o errori interni. Il CSV UTF-8 include BOM, quoting standard e un TAB nei campi testuali con prefissi interpretabili come formule o controlli iniziali; il TAB fa parte del dato esportato. Le letture non creano snapshot permanenti del ledger; uno stato può cambiare durante la normale riconciliazione. Per esportazioni oltre il limite servirà un processo asincrono separato.
 
 ## Sicurezza account e invio email
 
@@ -202,7 +211,7 @@ Perimetro del motore:
 
 Con Docker Linux: impostare CTRADER_CONNECTION_ID in `.env`, poi `docker compose --profile ctrader up -d ctrader-worker`. La build Docker e i test MySQL vanno verificati in un ambiente Linux disponibile.
 
-**Stato del collaudo:** 438 test backend (3270 assert), 68 test browser e build frontend superati. Suite Go gateway/agent/integrazione superate negli incrementi precedenti; il codice Go non è cambiato. Handshake TLS/WebSocket con l'endpoint demo ufficiale già verificato senza autenticazione. L'utente deve ancora creare app e conti demo cTrader: non sono stati autenticati conti cTrader né inviati ordini a un broker. I test automatici verificano OAuth, cifratura, demo-only, isolamento utenti, lease, copia, alias, identità broker, cambi concorrenti delle specifiche, perdita di risposte, fill parziali, rischio, misure server, avvisi quota ed email obsolete e UI tramite risposte controllate. L'integrazione Go usa vere connessioni HTTP/SSE con Laravel simulato: il follower riceve il comando senza un ulteriore upload proprio, poi conferma la ricevuta una sola volta. Il prossimo passo esterno è il collaudo con due demo reali e confronto degli esiti anche da cTrader. I test database locali usano SQLite; il collaudo MySQL resta da eseguire. Il race detector Go non è stato eseguito su questo Windows privo di toolchain CGO/GCC; è previsto nel job CI Linux, la cui esecuzione remota non è verificata.
+**Stato del collaudo:** 480 test backend (3523 assert), 75 test browser e build frontend superati. Suite Go gateway/agent/integrazione superate negli incrementi precedenti; il codice Go non è cambiato. Handshake TLS/WebSocket con l'endpoint demo ufficiale già verificato senza autenticazione. L'utente deve ancora creare app e conti demo cTrader: non sono stati autenticati conti cTrader né inviati ordini a un broker. I test automatici verificano OAuth, cifratura, demo-only, isolamento utenti, lease, copia, alias, identità broker, cambi concorrenti delle specifiche, perdita di risposte, fill parziali, rischio, misure server, avvisi quota ed email obsolete, report/CSV e UI tramite risposte controllate. L'integrazione Go usa vere connessioni HTTP/SSE con Laravel simulato: il follower riceve il comando senza un ulteriore upload proprio, poi conferma la ricevuta una sola volta. Il prossimo passo esterno è il collaudo con due demo reali e confronto degli esiti anche da cTrader. I test database locali usano SQLite; il collaudo MySQL resta da eseguire. Il race detector Go non è stato eseguito su questo Windows privo di toolchain CGO/GCC; è previsto nel job CI Linux, la cui esecuzione remota non è verificata.
 
 ## Analisi e architettura
 

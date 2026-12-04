@@ -8,6 +8,7 @@ use App\Http\Controllers\BillingPlanController;
 use App\Http\Controllers\BillingProviderController;
 use App\Http\Controllers\CTraderController;
 use App\Http\Controllers\EmailVerificationController;
+use App\Http\Controllers\ExecutionReportController;
 use App\Http\Controllers\MonitoringController;
 use App\Http\Controllers\OperationalAlertController;
 use App\Http\Controllers\PasswordController;
@@ -75,6 +76,8 @@ Route::prefix('api/v1')->group(function () {
         Route::put('/copy-pause', [TradingController::class, 'pause']);
         Route::post('/paper-events', [TradingController::class, 'event']);
         Route::get('/executions', [TradingController::class, 'executions']);
+        Route::get('/execution-reports', [ExecutionReportController::class, 'index'])->name('execution-reports.index');
+        Route::get('/execution-reports/export', [ExecutionReportController::class, 'export'])->middleware('throttle:execution-report-export')->name('execution-reports.export');
         Route::get('/audit', [TradingController::class, 'auditEntries']);
     });
 });

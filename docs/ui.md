@@ -1,5 +1,9 @@
 # UI architecture
 
+La pagina **Report attività** mantiene separati filtri in modifica e filtri applicati. Seleziona un motore per volta, periodo UTC e stato; carica pagine da 50 mediante cursore e scarica il CSV dei filtri applicati, fino a 10.000 righe. Le risposte superate da una richiesta successiva non sostituiscono la pagina corrente. Volume e unità sono mostrati separatamente, senza arrotondare le stringhe decimali del server o presentare un risultato economico. Il vecchio Registro operazioni paper rimane disponibile.
+
+Il download autenticato gestisce gli errori JSON prima del Blob e accetta solo text/csv; il nome del file segue un formato controllato. Gli URL Blob vengono revocati dopo l'uso e una sessione revocata cancella il report, aggiornando il token CSRF. Filtri e download non inviano operazioni di trading.
+
 Riferimento funzionale: cockpit autenticato di trade-copier.com consultato con autorizzazione dell'utente il 1 dicembre 2026. Consultazione HTML delle sezioni e delle etichette; nessuna modifica alle configurazioni, nessun invio di ordini. Non è stata eseguita una comparazione visiva del sito autenticato. Credenziali e dati del conto di riferimento non sono stati salvati nel repository.
 
 Duplikat riprende il modello mentale account → master/follower → impostazioni copia → reporting. Grafica e componenti sono originali: sidebar chiara, accenti verde petrolio, login diviso in due colonne, card di riepilogo, tabella conti, rete di copia e drawer per configurare.
@@ -12,6 +16,7 @@ Duplikat riprende il modello mentale account → master/follower → impostazion
 | Conti | Creazione, sospensione, limiti volume e esposizione |
 | Impostazioni copia | Master/follower, moltiplicatore, filtro, toggle e scelta esplicita dei nomi broker per MT4/MT5 e cTrader demo |
 | Registro | Esiti pending/simulated/rejected/failed, motivi e paginazione cursor |
+| Report attività | Fonte paper/MT4-MT5/cTrader, periodo UTC e stato, caricamento progressivo ed export CSV dei filtri applicati |
 | Monitoraggio | Stato dei propri collegamenti, anomalie e p50/p95/massimo; centro notifiche con lettura, rientro, cursore e preferenze email |
 | Audit | Configurazioni ed eventi accettati, paginazione cursor |
 | cTrader demo | Stato configurazione server, OAuth, import demo e metadata simboli, heartbeat, copie con simbolo master/follower assegnato, comandi e rivalutazione dei soli close/amend rifiutati |

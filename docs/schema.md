@@ -1,5 +1,7 @@
 # Schema database
 
+Il report attività riusa i tre ledger e aggiunge a copy_executions, terminal_commands e ctrader_commands un indice (user_id,created_at,id) per intervallo temporale e cursore. Non crea una tabella report o una copia persistente dei dati. La migrazione inversa elimina soltanto questi indici, senza toccare gli eventi o i comandi.
+
 Le migration in `database/migrations/` sono la fonte eseguibile dello schema.
 
 ```mermaid

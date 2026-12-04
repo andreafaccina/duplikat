@@ -14,7 +14,7 @@ Questa lista descrive lo stato e le evoluzioni previste. Sono implementati il mo
 | Implementato, da collaudare con Stripe test | Piani, pagamenti e abbonamenti | Free 1 master → 1 follower fino a 60 aperture/mese UTC; catalogo amministrativo, checkout e portale, webhook firmati, diritti e contatori atomici nei tre motori |
 | Prima del lancio | Verifica operativa | Test concorrenti su MySQL, failure injection, backup e ripristino, prove di carico |
 | Commerciale | Amministrazione clienti | Gestione utenti, ruoli e permessi amministrativi |
-| Evoluzione | Reporting e configurazioni avanzate | Storico esportabile, risultati delle operazioni, template, gruppi di conti e filtri per simbolo/orario |
+| Report attività implementato, da estendere | Reporting e configurazioni avanzate | Filtri per fonte/data/stato e CSV limitato; restano risultati economici dai fill broker, export asincrono, template, gruppi e filtri per simbolo/orario |
 
 ## Piani e pagamenti: requisiti richiesti
 

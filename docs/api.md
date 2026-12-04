@@ -33,6 +33,8 @@ Base URL `/api/v1`. JSON same-origin con cookie di sessione Laravel. Non è un'A
 | PUT | `/copy-pause` | paused boolean; sospende nuove aperture |
 | POST | `/paper-events` | event_id UUID, master_account_id, position_ref, kind, symbol, side, volume_micros; 202 nuovo, 200 replay |
 | GET | `/executions?cursor=...` | Esecuzioni con evento e regola, 50 per pagina |
+| GET | `/execution-reports` | Fonte paper/terminals/ctrader, date_from/date_to UTC, status opzionale e cursor; DTO selettivi da 50 righe |
+| GET | `/execution-reports/export` | Stessi filtri, senza cursor; CSV massimo 10.000 righe, cinque tentativi/minuto per utente |
 | GET | `/audit?cursor=...` | Audit configurazioni ed eventi accettati, 50 per pagina |
 | GET | `/ctrader/status` | Configurazione disponibile, connessione senza token, conti demo, copie e ultimi comandi |
 | GET | `/ctrader/connect` | Redirect al consenso cTrader con state legato alla sessione |
@@ -127,6 +129,14 @@ Le rotte del workspace nel gruppo protetto richiedono sessione autenticata e ver
 Per il replay riusare lo stesso UUID e payload. Per chiudere: nuovo UUID, `kind=close`, stesso master/position_ref/symbol/side/volume dell'apertura master. Solo chiusure complete. Invarianti: una apertura e una chiusura per posizione master; una esecuzione per evento/regola; un follower ha al massimo un master; niente catene e cicli.
 
 Il worker usa la configurazione corrente al momento dell'elaborazione. I destinatari sono fissati all'ingestione dell'apertura; una chiusura usa i destinatari originali e il volume follower aperto. Cambiare moltiplicatore dopo l'apertura non cambia il volume da chiudere. La UI espone il volume originale master per chiudere senza inversioni del rapporto o arrotondamenti.
+
+## Report delle attività
+
+`GET /execution-reports` accetta source=paper|terminals|ctrader (default paper), date_from/date_to nel formato YYYY-MM-DD (default inizio mese UTC/oggi UTC), status opzionale e cursor. Le date sono inclusive, ordinate e coprono al massimo 31 giorni; date_to non supera 9999-12-30 per costruire l'estremo superiore esclusivo. La risposta contiene data, next_cursor codificato oppure null, filters, statuses validi per la fonte ed export_limit=10000. Pagine da 50, ordine created_at/id decrescente. Il cursore contiene timestamp SQL e ID positivi; un cursore malformato riceve 422. I filtri restano vincolati all'utente autenticato.
+
+Ogni DTO contiene soltanto id, source, occurred_at UTC, rule_id, action, status, master_name, follower_name, source_symbol, target_symbol, side, volume e volume_unit. I nomi dei conti sono correnti; i simboli demo usano la copia salvata, con target legacy uguale al sorgente. Il lato cTrader legacy non dimostrato resta null. volume è una stringa decimale: lotti per paper/terminali, unità broker per cTrader, null per amend o volume paper non ancora calcolato. I comandi conservano volumi richiesti: il report non rappresenta una rendicontazione dei fill né calcola P&L.
+
+`GET /execution-reports/export` usa gli stessi filtri e vieta cursor. Legge al massimo 10.001 righe selezionate: se supera 10.000 restituisce 422 con errors.export prima degli header di download; altrimenti restituisce CSV UTF-8 con BOM, colonne uguali al DTO e nome duplikat-source-date_from-date_to.csv. Cinque tentativi/minuto per utente, sessione corrente richiesta, header private/no-store, nosniff e no-referrer. I prefissi testuali pericolosi, comprese varianti fullwidth e controlli iniziali, ricevono TAB e quoting CSV; il TAB resta parte del dato. Il client richiede JSON per gli errori e accetta soltanto text/csv al successo. Nessun token, payload, login broker o errore interno viene incluso. Le letture sono prive di effetti sul trading e non contattano broker/provider.
 
 ## Contratto dei futuri connettori
 Non implementato come endpoint pubblico. Introdurre ingress autenticato per account e capability, snapshot e sequence; ingress non deve fidarsi di user_id inviato dall'agent. Il gateway riceve comandi normalizzati con execution_id stabile, follower account, simbolo risolto, volume in unità broker, tipo azione e position mapping. Restituisce accepted/filled/rejected/unknown e identificativi broker. Un timeout è unknown, non rejected; riconciliare prima di riprovare. La transazione DB non deve rimanere aperta durante chiamate broker.
