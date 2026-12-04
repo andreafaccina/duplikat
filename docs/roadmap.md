@@ -10,7 +10,7 @@ Questa lista descrive lo stato e le evoluzioni previste. Sono implementati il mo
 | Implementato per MT4/MT5 e cTrader demo, da estendere | Mapping simboli | Alias espliciti EURUSD/GBPUSD, valute/specs verificate e identità congelata; restano altri strumenti, conversioni e collaudo broker |
 | Essenziale | Gestione rischio | Dimensionamento per equity/rischio, margine, esposizione, limiti monetari e controlli su prezzi ed eventi obsoleti |
 | Implementato, da collaudare la consegna email | Sicurezza utenti | Recupero password, verifica email, MFA TOTP e recovery code, revoca sessioni; segreti cifrati e notifiche su coda separata |
-| Implementato, da estendere prima del lancio | Monitoraggio | Pagina tenant, tempi server MT4/MT5 e cTrader separati, centro notifiche ed email opzionali; restano collaudo SMTP/broker, metriche infrastruttura, altri canali e recupero controllato dei job falliti |
+| Implementato, da estendere prima del lancio | Monitoraggio | Pagina tenant, tempi server MT4/MT5 e cTrader, centro notifiche, avvisi quota80%/esaurita ed email opzionali; restano collaudo SMTP/broker, metriche infrastruttura, altri canali e recupero controllato dei job falliti |
 | Implementato, da collaudare con Stripe test | Piani, pagamenti e abbonamenti | Free 1 master → 1 follower fino a 60 aperture/mese UTC; catalogo amministrativo, checkout e portale, webhook firmati, diritti e contatori atomici nei tre motori |
 | Prima del lancio | Verifica operativa | Test concorrenti su MySQL, failure injection, backup e ripristino, prove di carico |
 | Commerciale | Amministrazione clienti | Gestione utenti, ruoli e permessi amministrativi |
@@ -29,7 +29,7 @@ Questa lista descrive lo stato e le evoluzioni previste. Sono implementati il mo
 - Verifica della firma delle notifiche del provider e deduplicazione: una notifica ripetuta non deve duplicare attivazioni o rinnovi.
 - Contatore mensile dei trade e controllo atomico dei limiti al momento delle nuove aperture, anche con worker concorrenti.
 - Area utente con piano attivo, conti inclusi, consumo mensile, prossima scadenza e storico pagamenti.
-- Notifiche di avvicinamento alla soglia gratuita, raggiungimento del limite e problemi di rinnovo.
+- Avvisi quota all'80% e al raggiungimento del limite implementati per Free e piani paid limitati, inclusi i consumi prenotati; restano gli avvisi sui problemi di rinnovo.
 - Audit delle modifiche amministrative ai piani e delle variazioni dei diritti dell'utente.
 
 ## Decisioni applicate e lavoro rimanente

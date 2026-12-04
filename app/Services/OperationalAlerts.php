@@ -82,7 +82,7 @@ class OperationalAlerts
         foreach ($issues as $issue) {
             if (! is_array($issue) || ! is_string($issue['key'] ?? null) || $issue['key'] === '' || strlen($issue['key']) > 191
                 || ! is_string($issue['code'] ?? null) || $issue['code'] === '' || strlen($issue['code']) > 80
-                || ! in_array($issue['source'] ?? null, ['terminals', 'ctrader', 'activity'], true)
+                || ! in_array($issue['source'] ?? null, ['terminals', 'ctrader', 'activity', 'billing'], true)
                 || ! in_array($issue['severity'] ?? null, ['warning', 'critical', 'info'], true)
                 || ! is_int($issue['count'] ?? null) || $issue['count'] < 1
                 || (($issue['entity_id'] ?? null) !== null && (! is_int($issue['entity_id']) || $issue['entity_id'] < 1))) {

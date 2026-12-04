@@ -5,10 +5,13 @@ namespace App\Services;
 use App\Models\OperationalAlert;
 use App\Models\User;
 use App\Notifications\OperationalAlertNotification;
+use App\Services\Billing\QuotaAlerts;
 use Illuminate\Support\Facades\DB;
 
 class OperationalAlertDelivery
 {
+    public function __construct(private QuotaAlerts $quotaAlerts) {}
+
     public function available(): bool
     {
         return (bool) config('alerts.email_enabled', false)
@@ -19,7 +22,8 @@ class OperationalAlertDelivery
     {
         return $this->available() && $recipient->hasVerifiedEmail() && $recipient->operational_email_enabled
             && $recipient->id === $alert->user_id && $alert->status === 'active' && $alert->activated_at !== null
-            && ($alert->severity === 'critical' || ($alert->severity === 'warning' && $recipient->operational_email_min_severity === 'warning'));
+            && ($alert->severity === 'critical' || ($alert->severity === 'warning' && $recipient->operational_email_min_severity === 'warning'))
+            && ($alert->source !== 'billing' || $this->quotaAlerts->matches($alert));
     }
 
     public function enqueue(OperationalAlert $alert): void

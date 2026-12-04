@@ -61,6 +61,8 @@ class OperationalAlertNotification extends Notification implements ShouldBeEncry
             'terminal_uncertain_commands', 'ctrader_uncertain_commands' => 'Sono presenti comandi con esito da riconciliare.',
             'terminal_pending_stale', 'ctrader_pending_stale', 'paper_pending_stale' => 'Sono presenti operazioni in attesa prolungata.',
             'paper_failed' => 'Un’elaborazione paper è stata interrotta dopo l’esaurimento dei tentativi.',
+            'billing_quota_near_limit' => 'La quota mensile di aperture copiate è vicina al limite. Include anche le aperture ancora prenotate.',
+            'billing_quota_exhausted' => 'La quota mensile di aperture copiate è stata raggiunta o interamente prenotata. Le nuove aperture richiedono quota disponibile; chiusure e protezioni delle posizioni esistenti restano consentite.',
             default => 'È stata rilevata una segnalazione operativa nel tuo workspace.',
         };
 

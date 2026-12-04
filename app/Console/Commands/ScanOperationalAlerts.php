@@ -79,6 +79,13 @@ class ScanOperationalAlerts extends Command
     private function candidates(): Builder
     {
         return User::query()->where(function (Builder $query): void {
+            $query->orWhereExists(function (QueryBuilder $nested): void {
+                $nested->selectRaw('1')->from('billing_usage_periods')->whereColumn('billing_usage_periods.user_id', 'users.id')
+                    ->where('period_start', now('UTC')->startOfMonth()->toDateString())
+                    ->where(function (QueryBuilder $usage): void {
+                        $usage->where('consumed_count', '>', 0)->orWhere('reserved_count', '>', 0);
+                    });
+            });
             foreach (['terminal_links', 'ctrader_connections'] as $table) {
                 $query->orWhereExists(function (QueryBuilder $nested) use ($table): void {
                     $nested->selectRaw('1')->from($table)->whereColumn($table.'.user_id', 'users.id')->where($table.'.status', '!=', 'revoked');
