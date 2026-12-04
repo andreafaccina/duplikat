@@ -7,7 +7,7 @@ Questa lista descrive lo stato e le evoluzioni previste. Sono implementati il mo
 | Essenziale | Connettori broker | cTrader/MT5/MT4 implementati per demo; restano collaudo operativo, ambiente live e copia incrociata cTrader↔MetaTrader |
 | Essenziale | Riconciliazione | Allineamento del ledger con ordini e posizioni broker, recupero eventi e risoluzione degli esiti incerti prima dei retry |
 | Essenziale | Gestione ordini | SL/TP, modifiche, chiusure parziali, ordini pendenti, esecuzioni parziali, netting e hedging |
-| Implementato per MT4/MT5 demo, da estendere | Mapping simboli | Alias espliciti EURUSD/GBPUSD, valute/specs verificate e target congelato; restano mapping cTrader, altri strumenti e conversioni |
+| Implementato per MT4/MT5 e cTrader demo, da estendere | Mapping simboli | Alias espliciti EURUSD/GBPUSD, valute/specs verificate e identità congelata; restano altri strumenti, conversioni e collaudo broker |
 | Essenziale | Gestione rischio | Dimensionamento per equity/rischio, margine, esposizione, limiti monetari e controlli su prezzi ed eventi obsoleti |
 | Implementato, da collaudare la consegna email | Sicurezza utenti | Recupero password, verifica email, MFA TOTP e recovery code, revoca sessioni; segreti cifrati e notifiche su coda separata |
 | Implementato, da estendere prima del lancio | Monitoraggio | Pagina tenant, centro notifiche persistenti e email opzionali su nuova attivazione; restano collaudo SMTP, metriche cTrader/infrastruttura, altri canali e recupero controllato dei job falliti |

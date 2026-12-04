@@ -1,6 +1,6 @@
 # Schema database
 
-Le migration sono la fonte eseguibile: `database/migrations/2026_12_01_000000_create_copy_trading_tables.php`.
+Le migration in `database/migrations/` sono la fonte eseguibile dello schema.
 
 ```mermaid
 erDiagram
@@ -21,7 +21,7 @@ erDiagram
 |---|---|---|
 | users | name, email, password hash, email_verified_at, auth_version, secret/pending secret MFA cifrati, contatore TOTP, recovery hash e nonce/scadenza enrollment, copy_paused | email unique; campi MFA/versione nascosti e non mass-assignable |
 | trading_accounts | user_id, platform, broker, login, name, mode=paper, currency=EUR, status, min/step/limits micros | identità unique user/platform/broker/login; user/id |
-| copy_rules | user_id, master_account_id, follower_account_id, multiplier_bps, symbols JSON, symbol_mappings JSON nullable, enabled | follower unique; user/master; mapping espliciti MT4/MT5 |
+| copy_rules | user_id, master_account_id, follower_account_id, multiplier_bps, symbols JSON, symbol_mappings JSON nullable, enabled | follower unique; user/master; mapping espliciti MT4/MT5 e cTrader demo |
 | trade_events | user_id, master_account_id, event_id UUID, payload_hash, position_ref, kind, symbol, side, volume_micros | user/event_id unique; master/position_ref/kind unique |
 | copy_executions | user_id, trade_event_id, copy_rule_id, status pending/simulated/rejected/failed, reason, volume_micros, processed_at | event/rule unique; user/id; user/status/created_at |
 | paper_positions | user_id, copy_rule_id, follower_account_id, position_ref, symbol, side, volume_micros, status | rule/position unique; follower/status |
@@ -31,8 +31,8 @@ erDiagram
 | password_reset_tokens | email, token hash, created_at | un token attivo per email, scadenza e consumo monouso del broker |
 | sessions, cache | standard Laravel session e rate limiter/cache | tabelle infrastrutturali |
 | ctrader_connections | user_id, access/refresh token cifrati, expires_at, status, last_error, heartbeat, lease | un collegamento per user; token e lease_owner nascosti dall'API |
-| ctrader_symbols | trading_account_id, broker_symbol_id, name, lot_size, min/max/step volume, details_at | account/symbol ID e account/name unique |
-| ctrader_copies | user_id, copy_rule_id, master/follower position ID, volumi iniziali/attuali, status | rule/master position unique |
+| ctrader_symbols | trading_account_id, broker_symbol_id, name, lot_size, min/max/step volume, digits/base_currency/quote_currency nullable, enabled, details_at | account/symbol ID e account/name unique; digits unsigned tinyint, valute varchar(3) |
+| ctrader_copies | user_id, copy_rule_id, master/follower position ID, symbol sorgente, target_symbol/source_broker_symbol_id/target_broker_symbol_id/source_side nullable, volumi iniziali/attuali, status | rule/master position unique; target e identità broker assegnati alla copia |
 | ctrader_commands | UUID comando, connection/copy ID, kind, payload, status, error_code, broker IDs, timestamp | UUID unique; copy/status per riconciliazione; user/status/created_at |
 | terminal_links | user/account ID, platform/login/server, token_hash, sessione/sequence, lease, ultimo snapshot/risposta | identità broker globale unique; token hash unique e nascosto |
 | terminal_snapshots | link ID, account_state/symbols/positions JSON, continuity_ok, observed_at | uno snapshot autorevole per link |
@@ -54,6 +54,12 @@ Piani, checkout, abbonamenti, pagamenti ed eventi contengono riferimenti distint
 Gli utenti contengono anche `operational_email_enabled` (false) e `operational_email_min_severity` (critical), modificabili soltanto dalla rotta preferenze autorizzata. Ogni avviso conserva l'ultima occorrenza della stessa condizione; la ricomparsa incrementa generation e resetta lettura e accodamento. Il marcatore email e il job cifrato notifications vengono committati sulla stessa connessione database.
 
 `symbol_mappings` associa una famiglia a nomi esatti master/follower; null significa identità. `terminal_copies.symbol` conserva il sorgente, `target_symbol` il follower assegnato alla copia: la gestione delle posizioni non rilegge il target dal mapping corrente. Non serve backfill delle copie precedenti. Il rollback della migrazione rifiuta di eliminare configurazioni alias o binding non identità, anche storici: usare una migrazione correttiva senza perdere il ledger.
+
+La stessa configurazione `symbol_mappings` è disponibile fra due `ctrader_demo` HEDGED della stessa autorizzazione OAuth. Per gli alias, entrambi i simboli devono avere valute della famiglia selezionata, `digits` uguali nell'intervallo 0–10 e `lot_size` coincidente e positivo. Le specifiche devono essere abilitate e aggiornate entro `CTRADER_SYMBOL_MAX_AGE_SECONDS` (default 86400). L'identità canonica conserva la compatibilità con cataloghi legacy privi dei nuovi metadata; le valute presenti devono comunque essere coerenti. I metadata sono letti dai dettagli e dal catalogo asset cTrader, senza inferirli dal nome: valori mancanti, invalidi o riferimenti asset ambigui diventano null e sostituiscono quelli precedenti al resync.
+
+In `ctrader_copies`, `target_symbol` conserva il nome follower; gli ID broker sorgente/target e `source_side` (1=BUY, 2=SELL) fissano l'identità delle nuove copie. Chiusure, riduzioni, SL/TP e riconciliazione usano questi binding. Per righe legacy senza nuovi campi, il target nominale ricade su `symbol`; ID target e lato derivano dal payload del primo comando `open` per ID, mai dal mapping corrente. L'identità sorgente legacy viene verificata rispetto al simbolo originario sul conto master. Se non è possibile verificare l'identità, il worker non adotta un'altra posizione. Non è previsto un backfill distruttivo. La migrazione cTrader rifiuta il rollback se esistono configurazioni alias cTrader o target assegnati diversi dal sorgente.
+
+Le modifiche effettive dei mapping vengono ricontrollate sotto lock del proprietario. Per cTrader sono bloccate da copie con stato diverso da closed/externally_closed/ignored/rejected o da comandi prepared/submitting/submitted/accepted/partially_filled/unknown/retry_requested, anche se la relativa copia è già terminata. Il ledger conserva il target assegnato anche dopo la chiusura; filtro e moltiplicatore restano modificabili secondo la validazione della regola.
 
 I token degli EA non sono password broker: vengono mostrati una sola volta e conservati soltanto come SHA-256. Le credenziali autorizzano esclusivamente un'identità piattaforma/login/server. Le snapshot non contengono password. Il server normalizza i numeri prima di confrontare sequence e magic; i prezzi restano stringhe decimali. Il volume iniziale della copia deriva dal volume eseguito nella ricevuta confermata, distinto da eventuali riduzioni manuali già visibili nello snapshot.
 

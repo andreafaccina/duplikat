@@ -58,7 +58,7 @@ test('broker aliases are loaded on demand and require an explicit choice on each
     await source.selectOption('EURUSD.m');
     await expect(page.getByRole('button', { name: 'Salva impostazioni', exact: true })).toBeDisabled();
     await target.selectOption('EURUSD.bad');
-    await expect(page.getByText('Il contratto o la precisione dei due simboli non coincidono.', { exact: false })).toBeVisible();
+    await expect(page.getByText('Il contratto o la precisione dei due simboli non coincidono', { exact: false })).toBeVisible();
     await expect(page.getByRole('button', { name: 'Salva impostazioni', exact: true })).toBeDisabled();
     await target.selectOption('EURUSD.a');
     await page.getByRole('button', { name: 'Salva impostazioni', exact: true }).click();
@@ -87,17 +87,18 @@ test('identity mapping remains implicit and resetting an existing alias sends an
 });
 
 for (const [mode, master, follower] of [['paper', '4', '5'], ['cTrader', '6', '7']]) {
-    test(`switching to ${mode} discards alias controls and never submits a cached terminal mapping`, async ({ page }) => {
-        const calls = await mockApi(page);
+    test(`switching to ${mode} never submits a cached terminal mapping`, async ({ page }) => {
+        const calls = await mockApi(page, { mapping: pair => pair.master === 6 ? optionsFor(['EURUSD'], ['EURUSD']) : optionsFor() });
         await openRule(page);
         await selectPair(page);
         await page.getByLabel('Simbolo follower EURUSD', { exact: true }).selectOption('EURUSD.a');
         await selectPair(page, master, follower);
-        await expect(page.getByRole('region', { name: 'Corrispondenza simboli broker' })).toHaveCount(0);
+        if (mode === 'paper') await expect(page.getByRole('region', { name: 'Corrispondenza simboli broker' })).toHaveCount(0);
+        else await expect(page.getByLabel('Simbolo follower EURUSD', { exact: true })).toHaveValue('EURUSD');
         await page.getByRole('button', { name: 'Salva impostazioni', exact: true }).click();
         await expect(page.getByRole('dialog')).not.toBeVisible();
         expect(calls.saves[0].body).not.toHaveProperty('symbol_mappings');
-        expect(calls.mappings).toEqual([{ master: 1, follower: 2 }]);
+        expect(calls.mappings).toEqual(mode === 'paper' ? [{ master: 1, follower: 2 }] : [{ master: 1, follower: 2 }, { master: 6, follower: 7 }]);
     });
 }
 

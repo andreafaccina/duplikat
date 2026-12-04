@@ -13,6 +13,7 @@ use App\Models\TradingAccount;
 use App\Models\User;
 use App\Services\Billing\Entitlements;
 use App\Services\EventIngestor;
+use App\Trading\CTrader\CTraderSymbolMapping;
 use App\Trading\Terminal\TerminalSymbolMapping;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -110,8 +111,8 @@ class TradingController extends Controller
             foreach (['master_account_id', 'follower_account_id'] as $key) {
                 $accounts[] = TradingAccount::where('user_id', $r->user()->id)->findOrFail($data[$key]);
             }
-            if (($data['symbol_mappings'] ?? []) !== [] && ($accounts[0]->mode !== 'terminal_demo' || $accounts[1]->mode !== 'terminal_demo')) {
-                $this->invalid('Il mapping dei simboli è disponibile soltanto tra terminali demo MT4/MT5.');
+            if (($data['symbol_mappings'] ?? []) !== [] && (! in_array($accounts[0]->mode, ['terminal_demo', 'ctrader_demo'], true) || $accounts[0]->mode !== $accounts[1]->mode)) {
+                $this->invalid('Il mapping richiede due conti demo dello stesso ambiente.');
             }
             $data['symbol_mappings'] = $this->normalizeMappings($data['symbol_mappings'] ?? []);
             $this->validateCopyEnvironment($accounts[0], $accounts[1], $data['symbols'], $data['symbol_mappings'] ?? []);
@@ -149,11 +150,12 @@ class TradingController extends Controller
             $master = TradingAccount::where('user_id', $r->user()->id)->findOrFail($rule->master_account_id);
             $follower = TradingAccount::where('user_id', $r->user()->id)->findOrFail($rule->follower_account_id);
             if (array_key_exists('symbol_mappings', $data)) {
-                if ($data['symbol_mappings'] !== [] && ($master->mode !== 'terminal_demo' || $follower->mode !== 'terminal_demo')) {
-                    $this->invalid('Il mapping dei simboli è disponibile soltanto tra terminali demo MT4/MT5.');
+                if ($data['symbol_mappings'] !== [] && (! in_array($master->mode, ['terminal_demo', 'ctrader_demo'], true) || $master->mode !== $follower->mode)) {
+                    $this->invalid('Il mapping richiede due conti demo dello stesso ambiente.');
                 }
                 $data['symbol_mappings'] = $this->normalizeMappings($data['symbol_mappings']);
-                if ($data['symbol_mappings'] !== $this->normalizeMappings($rule->symbol_mappings ?? []) && app(TerminalSymbolMapping::class)->locked($rule)) {
+                $mapping = $master->mode === 'ctrader_demo' ? app(CTraderSymbolMapping::class) : app(TerminalSymbolMapping::class);
+                if ($data['symbol_mappings'] !== $this->normalizeMappings($rule->symbol_mappings ?? []) && $mapping->locked($rule)) {
                     throw ValidationException::withMessages(['symbol_mappings' => 'Chiudi le copie e risolvi i comandi in corso prima di cambiare i simboli.']);
                 }
             }
@@ -288,10 +290,16 @@ class TradingController extends Controller
             if ($account->account_type !== 'HEDGED') {
                 $this->invalid('La copia demo richiede conti cTrader hedged.');
             }
-            foreach ($symbols as $symbol) {
-                if (! CTraderSymbol::where('trading_account_id', $account->id)->where('name', $symbol)->where('enabled', true)->exists()) {
-                    $this->invalid('Simbolo non disponibile su entrambi i conti demo. Sincronizzare i conti.');
-                }
+        }
+        $helper = app(CTraderSymbolMapping::class);
+        $configuration = new CopyRule(['symbol_mappings' => $mappings]);
+        $catalog = CTraderSymbol::whereIn('trading_account_id', [$master->id, $follower->id])->get()->groupBy('trading_account_id');
+        foreach (array_unique([...$symbols, ...array_keys($mappings)]) as $canonical) {
+            $pair = $helper->pair($configuration, $canonical);
+            $source = $catalog->get($master->id, collect())->firstWhere('name', $pair['master']);
+            $target = $catalog->get($follower->id, collect())->firstWhere('name', $pair['follower']);
+            if (! $source || ! $target || ! $helper->compatible($source, $target, $canonical)) {
+                throw ValidationException::withMessages(['symbol_mappings' => 'Simboli cTrader non disponibili o non compatibili. Ferma il worker e sincronizza i conti prima di scegliere gli alias.']);
             }
         }
     }

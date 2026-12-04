@@ -19,6 +19,7 @@ class CTraderSymbol extends Model
     {
         return [
             'enabled' => 'boolean',
+            'digits' => 'integer',
             'lot_size' => 'integer',
             'min_volume' => 'integer',
             'max_volume' => 'integer',

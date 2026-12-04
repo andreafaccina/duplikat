@@ -159,8 +159,9 @@ class CTraderOAuth
 
                     continue;
                 }
-                $client->request(2102, ['ctidTraderAccountId' => (int) $accountId, 'accessToken' => $token], 2103);
-                $trader = $client->request(2121, ['ctidTraderAccountId' => (int) $accountId], 2122)['trader'] ?? [];
+                $this->accountResponse($client->request(2102, ['ctidTraderAccountId' => (int) $accountId, 'accessToken' => $token], 2103), $accountId);
+                $traderResponse = $this->accountResponse($client->request(2121, ['ctidTraderAccountId' => (int) $accountId], 2122), $accountId);
+                $trader = $this->accountResponse($traderResponse['trader'] ?? [], $accountId);
                 if (! $this->enumMatches($trader['accessRights'] ?? null, 'FULL_ACCESS', 0)) {
                     $skipped[] = ['account_id' => $accountId, 'reason' => 'trading_access_required'];
 
@@ -171,14 +172,15 @@ class CTraderOAuth
 
                     continue;
                 }
-                $assets = $client->request(2112, ['ctidTraderAccountId' => (int) $accountId], 2113)['asset'] ?? [];
-                $currency = collect($assets)->first(fn (array $asset): bool => (string) ($asset['assetId'] ?? '') === (string) ($trader['depositAssetId'] ?? ''))['name'] ?? '';
-                if (! is_string($currency) || ! preg_match('/^[A-Z]{3}$/D', $currency)) {
+                $assetResponse = $this->accountResponse($client->request(2112, ['ctidTraderAccountId' => (int) $accountId], 2113), $accountId);
+                $currencies = $this->assetCurrencies($assetResponse['asset'] ?? []);
+                $currency = $currencies[$this->identifier($trader['depositAssetId'] ?? null) ?? ''] ?? null;
+                if ($currency === null) {
                     $skipped[] = ['account_id' => $accountId, 'reason' => 'deposit_currency_unavailable'];
 
                     continue;
                 }
-                $symbols = $this->symbolData($client, $accountId, fn () => $leases->renew($connection->id, $leaseOwner));
+                $symbols = $this->symbolData($client, $accountId, $currencies, fn () => $leases->renew($connection->id, $leaseOwner));
                 $local = $this->storeAccount($connection, $accountId, $trader, $currency, $symbols, $leaseOwner, $token);
                 $imported[] = $local->id;
             }
@@ -237,17 +239,41 @@ class CTraderOAuth
     }
 
     /** @return array<int, array<string, mixed>> */
-    private function symbolData(DemoClientContract $client, string $accountId, callable $heartbeat): array
+    private function symbolData(DemoClientContract $client, string $accountId, array $currencies, callable $heartbeat): array
     {
-        $list = $client->request(2114, ['ctidTraderAccountId' => (int) $accountId, 'includeArchivedSymbols' => false], 2115)['symbol'] ?? [];
-        $light = collect($list)->filter(fn (array $symbol): bool => isset($symbol['symbolId'], $symbol['symbolName']) && ($symbol['enabled'] ?? false) === true)->keyBy(fn (array $symbol): string => (string) $symbol['symbolId']);
+        $list = $this->accountResponse($client->request(2114, ['ctidTraderAccountId' => (int) $accountId, 'includeArchivedSymbols' => false], 2115), $accountId)['symbol'] ?? [];
+        if (! is_array($list)) {
+            $this->invalid('Catalogo simboli cTrader non valido.');
+        }
+        $light = [];
+        foreach ($list as $symbol) {
+            $id = is_array($symbol) ? $this->identifier($symbol['symbolId'] ?? null) : null;
+            if ($id === null || ! is_string($symbol['symbolName'] ?? null) || ($symbol['enabled'] ?? false) !== true) {
+                continue;
+            }
+            $light[$id] = array_key_exists($id, $light) ? null : $symbol;
+        }
+        $light = array_filter($light, static fn (?array $symbol): bool => $symbol !== null);
         $result = [];
-        foreach (array_chunk($light->keys()->all(), 50) as $ids) {
+        foreach (array_chunk(array_keys($light), 50) as $ids) {
             $heartbeat();
-            $details = $client->request(2116, ['ctidTraderAccountId' => (int) $accountId, 'symbolId' => array_map('intval', $ids)], 2117)['symbol'] ?? [];
+            $details = $this->accountResponse($client->request(2116, ['ctidTraderAccountId' => (int) $accountId, 'symbolId' => array_map('intval', $ids)], 2117), $accountId)['symbol'] ?? [];
+            if (! is_array($details)) {
+                $this->invalid('Specifiche simboli cTrader non valide.');
+            }
+            $requested = array_fill_keys($ids, true);
+            $detailsById = [];
             foreach ($details as $symbol) {
-                $id = (string) ($symbol['symbolId'] ?? '');
-                $name = $light->get($id)['symbolName'] ?? '';
+                $id = is_array($symbol) ? $this->identifier($symbol['symbolId'] ?? null) : null;
+                if ($id !== null && isset($requested[$id])) {
+                    $detailsById[$id] = array_key_exists($id, $detailsById) ? null : $symbol;
+                }
+            }
+            foreach ($detailsById as $id => $symbol) {
+                if ($symbol === null) {
+                    continue;
+                }
+                $name = $light[$id]['symbolName'];
                 if ($name === '' || mb_strlen($name) > 80 || ! $this->enumMatches($symbol['tradingMode'] ?? null, 'ENABLED', 0)) {
                     continue;
                 }
@@ -259,7 +285,12 @@ class CTraderOAuth
                 if ((int) $symbol['minVolume'] > (int) $symbol['maxVolume']) {
                     continue;
                 }
-                $result[] = ['broker_symbol_id' => $id, 'name' => $name, 'lot_size' => (int) $symbol['lotSize'], 'min_volume' => (int) $symbol['minVolume'], 'max_volume' => (int) $symbol['maxVolume'], 'step_volume' => (int) $symbol['stepVolume'], 'enabled' => true, 'details_at' => now()];
+                $digits = $symbol['digits'] ?? null;
+                $digits = (is_int($digits) || is_string($digits)) ? filter_var($digits, FILTER_VALIDATE_INT, ['options' => ['min_range' => 0, 'max_range' => 10]]) : false;
+                $result[] = ['broker_symbol_id' => (string) $id, 'name' => $name, 'lot_size' => (int) $symbol['lotSize'],
+                    'min_volume' => (int) $symbol['minVolume'], 'max_volume' => (int) $symbol['maxVolume'], 'step_volume' => (int) $symbol['stepVolume'],
+                    'digits' => $digits === false ? null : $digits, 'base_currency' => $currencies[$this->identifier($light[$id]['baseAssetId'] ?? null) ?? ''] ?? null,
+                    'quote_currency' => $currencies[$this->identifier($light[$id]['quoteAssetId'] ?? null) ?? ''] ?? null, 'enabled' => true, 'details_at' => now()];
             }
         }
 
@@ -289,13 +320,65 @@ class CTraderOAuth
                 $account->fill(['user_id' => $connection->user_id, 'name' => 'cTrader demo '.($trader['traderLogin'] ?? $accountId), 'platform' => 'ctrader', 'mode' => 'ctrader_demo', 'broker' => 'cTrader demo', 'login' => $accountId]);
             }
             $account->fill(['ctrader_connection_id' => $connection->id, 'broker_account_id' => $accountId, 'account_type' => 'HEDGED', 'currency' => $currency])->save();
+            $existingNames = CTraderSymbol::where('trading_account_id', $account->id)->get(['broker_symbol_id', 'name'])->keyBy('name');
+            $importedNames = [];
+            foreach ($symbols as $symbol) {
+                $existingSymbol = $existingNames->get($symbol['name']);
+                if (isset($importedNames[$symbol['name']]) || ($existingSymbol && $existingSymbol->broker_symbol_id !== $symbol['broker_symbol_id'])) {
+                    $this->invalid('Catalogo simboli cTrader ambiguo. I nomi non possono essere riassegnati a identificativi diversi.');
+                }
+                $importedNames[$symbol['name']] = true;
+            }
             CTraderSymbol::where('trading_account_id', $account->id)->update(['enabled' => false]);
             foreach (array_chunk($symbols, 250) as $chunk) {
-                CTraderSymbol::upsert(array_map(fn (array $symbol): array => ['trading_account_id' => $account->id, ...$symbol], $chunk), ['trading_account_id', 'broker_symbol_id'], ['name', 'lot_size', 'min_volume', 'max_volume', 'step_volume', 'enabled', 'details_at']);
+                CTraderSymbol::upsert(array_map(fn (array $symbol): array => ['trading_account_id' => $account->id, ...$symbol], $chunk), ['trading_account_id', 'broker_symbol_id'], ['name', 'lot_size', 'min_volume', 'max_volume', 'step_volume', 'digits', 'base_currency', 'quote_currency', 'enabled', 'details_at']);
+            }
+            $storedSymbols = CTraderSymbol::where('trading_account_id', $account->id)->get(['broker_symbol_id', 'name'])->keyBy('broker_symbol_id');
+            foreach ($symbols as $symbol) {
+                if ($storedSymbols->get($symbol['broker_symbol_id'])?->name !== $symbol['name']) {
+                    $this->invalid('Catalogo simboli cTrader ambiguo. Sincronizzazione annullata.');
+                }
             }
 
             return $account->refresh();
         }, 3);
+    }
+
+    /** @return array<string, ?string> */
+    private function assetCurrencies(mixed $assets): array
+    {
+        if (! is_array($assets)) {
+            $this->invalid('Catalogo asset cTrader non valido.');
+        }
+        $currencies = [];
+        foreach ($assets as $asset) {
+            $id = is_array($asset) ? $this->identifier($asset['assetId'] ?? null) : null;
+            if ($id === null) {
+                continue;
+            }
+            $name = $asset['name'] ?? null;
+            $currencies[$id] = array_key_exists($id, $currencies) || ! is_string($name) || ! preg_match('/^[A-Z]{3}$/D', $name) ? null : $name;
+        }
+
+        return $currencies;
+    }
+
+    private function identifier(mixed $value): ?string
+    {
+        return (is_int($value) || is_string($value)) && preg_match('/^[1-9][0-9]{0,18}$/D', (string) $value)
+            && filter_var($value, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]) !== false ? (string) $value : null;
+    }
+
+    private function accountResponse(mixed $response, string $accountId): array
+    {
+        if (! is_array($response)) {
+            $this->invalid('Risposta cTrader non valida.');
+        }
+        if (array_key_exists('ctidTraderAccountId', $response) && $this->identifier($response['ctidTraderAccountId']) !== $accountId) {
+            $this->invalid('Identità del conto nella risposta cTrader non corrispondente.');
+        }
+
+        return $response;
     }
 
     private function enumMatches(mixed $value, string $name, int $number): bool

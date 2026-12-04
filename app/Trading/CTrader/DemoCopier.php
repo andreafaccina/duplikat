@@ -19,7 +19,7 @@ use Throwable;
 
 class DemoCopier
 {
-    public function __construct(private ConnectionLease $leases, private Entitlements $entitlements) {}
+    public function __construct(private ConnectionLease $leases, private Entitlements $entitlements, private CTraderSymbolMapping $mapping) {}
 
     /** Authoritative snapshots, not replayed old execution events, drive the copier. */
     public function cycle(CTraderConnection $connection, DemoClientContract $client, string $token, string $leaseOwner): void
@@ -67,6 +67,8 @@ class DemoCopier
     private function observe(CTraderConnection $connection, CopyRule $rule, TradingAccount $master, TradingAccount $follower, array $source, array &$positions, DemoClientContract $client, string $leaseOwner, ?CTraderCopy $observed = null): void
     {
         $sourceSymbol = CTraderSymbol::where('trading_account_id', $master->id)->where('broker_symbol_id', (string) ($source['tradeData']['symbolId'] ?? ''))->first();
+        $pair = $sourceSymbol ? $this->mapping->forSource($rule, $sourceSymbol->name) : null;
+        $targetSymbol = $pair ? CTraderSymbol::where('trading_account_id', $follower->id)->where('name', $pair['follower'])->first() : null;
         $copy = $observed ?? CTraderCopy::create([
             'user_id' => $connection->user_id, 'copy_rule_id' => $rule->id, 'master_position_id' => (string) $source['positionId'],
             'symbol' => $sourceSymbol?->name ?? 'unknown', 'master_initial_volume' => (int) ($source['tradeData']['volume'] ?? 0),
@@ -75,39 +77,52 @@ class DemoCopier
         $copy->refresh();
         $openedAt = (int) ($source['tradeData']['openTimestamp'] ?? 0);
         $minimumTime = max((int) $rule->created_at->getTimestampMs(), now()->subSeconds((int) config('ctrader.max_event_age_seconds', 30))->getTimestampMs());
-        $targetSymbol = $sourceSymbol ? CTraderSymbol::where('trading_account_id', $follower->id)->where('name', $sourceSymbol->name)->first() : null;
         $reason = null;
         if ($openedAt <= $minimumTime || $openedAt > now()->addSeconds(5)->getTimestampMs()) {
             $reason = 'stale_or_preexisting_position';
-        } elseif (! $sourceSymbol || ! $targetSymbol || ! $sourceSymbol->enabled || ! $targetSymbol->enabled) {
+        } elseif (! $sourceSymbol || ! $sourceSymbol->enabled) {
             $reason = 'symbol_unavailable';
-        } elseif (! in_array($sourceSymbol->name, $rule->symbols, true)) {
+        } elseif (! $pair) {
             $reason = 'symbol_filtered';
+        } elseif (! $targetSymbol || ! $targetSymbol->enabled) {
+            $reason = 'symbol_unavailable';
         } elseif (! $sourceSymbol->details_at || ! $targetSymbol->details_at || $sourceSymbol->details_at->lt(now()->subSeconds((int) config('ctrader.symbol_max_age_seconds', 86400))) || $targetSymbol->details_at->lt(now()->subSeconds((int) config('ctrader.symbol_max_age_seconds', 86400)))) {
             $reason = 'symbol_metadata_expired';
-        } elseif ($copy->master_initial_volume <= 0 || ! in_array($source['tradeData']['tradeSide'] ?? null, [1, 2, 'BUY', 'SELL'], true)) {
+        } elseif (! $this->mapping->compatible($sourceSymbol, $targetSymbol, $pair['canonical'])) {
+            $reason = 'symbol_specification_mismatch';
+        } elseif ($copy->master_initial_volume <= 0 || $this->positionSide($source) === null) {
             $reason = 'invalid_source_position';
+        } elseif (($copy->source_broker_symbol_id !== null && $copy->source_broker_symbol_id !== $sourceSymbol->broker_symbol_id)
+            || ($copy->target_broker_symbol_id !== null && $copy->target_broker_symbol_id !== $targetSymbol->broker_symbol_id)
+            || ($copy->source_side !== null && $copy->source_side !== $this->positionSide($source))
+            || ($copy->target_symbol !== null && $copy->target_symbol !== $targetSymbol->name)) {
+            $reason = 'configuration_changed';
         }
         if ($reason) {
             $this->ignore($copy, $reason);
 
             return;
         }
-        $volume = BigInteger::of($copy->master_initial_volume)->multipliedBy($rule->multiplier_bps)
-            ->multipliedBy($targetSymbol->lot_size)->quotient(BigInteger::of(10000)->multipliedBy($sourceSymbol->lot_size))->toInt();
-        $volume = intdiv($volume, $targetSymbol->step_volume) * $targetSymbol->step_volume;
-        if ($volume < $targetSymbol->min_volume || $volume > $targetSymbol->max_volume) {
+        $copy->update(['source_broker_symbol_id' => $sourceSymbol->broker_symbol_id, 'target_broker_symbol_id' => $targetSymbol->broker_symbol_id,
+            'target_symbol' => $targetSymbol->name, 'source_side' => $this->positionSide($source)]);
+        $volume = $this->openingVolume($copy, $rule, $sourceSymbol, $targetSymbol);
+        if ($volume === null) {
             $this->ignore($copy, 'broker_volume_limit');
 
             return;
         }
         $payload = ['ctidTraderAccountId' => (int) $follower->broker_account_id, 'symbolId' => (int) $targetSymbol->broker_symbol_id,
-            'orderType' => 1, 'tradeSide' => in_array($source['tradeData']['tradeSide'], [1, 'BUY'], true) ? 1 : 2, 'volume' => $volume];
+            'orderType' => 1, 'tradeSide' => $this->positionSide($source), 'volume' => $volume];
         $this->execute($connection, $rule, $follower, $copy, 'open', $payload, $positions, $client, $leaseOwner);
     }
 
     private function follow(CTraderConnection $connection, CopyRule $rule, TradingAccount $follower, CTraderCopy $copy, ?array $source, array &$positions, DemoClientContract $client, string $leaseOwner): void
     {
+        if ($source && ! $this->sourceMatches($rule, $copy, $source)) {
+            $this->identityMismatch($copy);
+
+            return;
+        }
         if (! $source) {
             CTraderCommand::where('ctrader_copy_id', $copy->id)->where('kind', 'amend')->whereIn('status', ['submitting', 'accepted', 'unknown'])
                 ->update(['status' => 'superseded', 'error_code' => 'full_close_supersedes_protection', 'finished_at' => now()]);
@@ -121,12 +136,17 @@ class DemoCopier
 
             return;
         }
+        if (! $this->positionMatches($copy, $remote)) {
+            $this->identityMismatch($copy);
+
+            return;
+        }
         if (in_array($copy->status, ['closed', 'externally_closed'], true)) {
             return;
         }
         $currentVolume = (int) $remote['tradeData']['volume'];
         $copy->update(['follower_volume' => $currentVolume]);
-        $symbol = CTraderSymbol::where('trading_account_id', $follower->id)->where('name', $copy->symbol)->first();
+        $symbol = CTraderSymbol::where('trading_account_id', $follower->id)->where('broker_symbol_id', $this->mapping->targetId($copy))->first();
         $sourceVolume = (int) ($source['tradeData']['volume'] ?? 0);
         if ($sourceVolume > $copy->master_initial_volume && $copy->status !== 'source_increased') {
             $copy->update(['status' => 'source_increased']);
@@ -177,7 +197,19 @@ class DemoCopier
                 if ($currentFollower->status !== 'active' || $master->status !== 'active') {
                     $reason = 'account_paused';
                 }
-                if (! in_array($copy->symbol, $currentRule->symbols, true) || $currentRule->multiplier_bps !== $rule->multiplier_bps) {
+                $pair = $this->mapping->forSource($currentRule, $copy->symbol);
+                $sourceSymbol = CTraderSymbol::where('trading_account_id', $master->id)->where('broker_symbol_id', $copy->source_broker_symbol_id)->first();
+                $targetSymbol = CTraderSymbol::where('trading_account_id', $currentFollower->id)->where('broker_symbol_id', $this->mapping->targetId($copy))->first();
+                if ($currentRule->user_id !== $connection->user_id || $currentRule->master_account_id !== $master->id || $currentRule->follower_account_id !== $currentFollower->id
+                    || ! $pair || $pair['follower'] !== $this->mapping->target($copy) || $currentRule->multiplier_bps !== $rule->multiplier_bps
+                    || (string) ($payload['symbolId'] ?? '') !== $this->mapping->targetId($copy) || $this->positionSide(['tradeData' => $payload]) !== $this->mapping->side($copy)
+                    || $sourceSymbol?->name !== $copy->symbol || $targetSymbol?->name !== $this->mapping->target($copy)) {
+                    $reason = 'configuration_changed';
+                }
+                if ($pair && (! $sourceSymbol || ! $targetSymbol || ! $this->mapping->compatible($sourceSymbol, $targetSymbol, $pair['canonical']))) {
+                    $reason ??= 'symbol_specification_mismatch';
+                }
+                if ($reason === null && $this->openingVolume($copy, $currentRule, $sourceSymbol, $targetSymbol) !== (int) $payload['volume']) {
                     $reason = 'configuration_changed';
                 }
                 $reason ??= $this->riskRejection($currentFollower, $copy, (int) $payload['volume'], $positions);
@@ -217,11 +249,17 @@ class DemoCopier
                 'open' => 2106, 'close' => 2111, 'amend' => 2110
             }, $command->payload, 2126, $command->command_id);
             if ((string) ($result['ctidTraderAccountId'] ?? '') !== (string) $follower->broker_account_id || empty($result['position']['positionId'])) {
+                $this->identityMismatch($copy, $command);
                 throw new RuntimeException('ctrader_execution_response_mismatch');
             }
             $position = $result['position'];
             if ($kind !== 'open' && (string) $position['positionId'] !== (string) $copy->follower_position_id) {
+                $this->identityMismatch($copy, $command);
                 throw new RuntimeException('ctrader_position_response_mismatch');
+            }
+            if (! $this->positionMatches($copy, $position, $command)) {
+                $this->identityMismatch($copy, $command);
+                throw new RuntimeException('ctrader_position_identity_mismatch');
             }
             $positionId = (string) $position['positionId'];
             $volume = in_array($position['positionStatus'] ?? null, [2, 'POSITION_STATUS_CLOSED'], true) ? 0 : (int) ($position['tradeData']['volume'] ?? 0);
@@ -237,14 +275,33 @@ class DemoCopier
         } catch (ProtocolException $e) {
             $this->rejectCommand($command, $copy, $e->errorCode);
         } catch (Throwable $e) {
-            $command->update(['status' => 'unknown', 'error_code' => 'execution_requires_reconciliation']);
+            $command->update(['status' => 'unknown', 'error_code' => $command->error_code === 'position_identity_mismatch' ? 'position_identity_mismatch' : 'execution_requires_reconciliation']);
             throw new AmbiguousResult($command->command_id);
         }
     }
 
+    private function openingVolume(CTraderCopy $copy, CopyRule $rule, CTraderSymbol $sourceSymbol, CTraderSymbol $targetSymbol): ?int
+    {
+        if ($sourceSymbol->lot_size < 1 || $targetSymbol->lot_size < 1 || $targetSymbol->step_volume < 1
+            || $targetSymbol->min_volume < 1 || $targetSymbol->max_volume < $targetSymbol->min_volume) {
+            return null;
+        }
+        $volume = BigInteger::of($copy->master_initial_volume)->multipliedBy($rule->multiplier_bps)
+            ->multipliedBy($targetSymbol->lot_size)->quotient(BigInteger::of(10000)->multipliedBy($sourceSymbol->lot_size));
+        $volume = $volume->quotient($targetSymbol->step_volume)->multipliedBy($targetSymbol->step_volume);
+        if ($volume->isLessThan($targetSymbol->min_volume) || $volume->isGreaterThan($targetSymbol->max_volume)) {
+            return null;
+        }
+
+        return $volume->toInt();
+    }
+
     private function riskRejection(TradingAccount $follower, CTraderCopy $copy, int $volume, array $positions): ?string
     {
-        $symbol = CTraderSymbol::where('trading_account_id', $follower->id)->where('name', $copy->symbol)->firstOrFail();
+        $symbol = CTraderSymbol::where('trading_account_id', $follower->id)->where('broker_symbol_id', $this->mapping->targetId($copy))->first();
+        if (! $symbol || $symbol->lot_size < 1) {
+            return 'symbol_unavailable';
+        }
         $orderMicros = BigInteger::of($volume)->multipliedBy(1000000)->quotient($symbol->lot_size)->toInt();
         if ($orderMicros > $follower->max_order_micros) {
             return 'max_order_exceeded';
@@ -276,15 +333,16 @@ class DemoCopier
             }
             $remote = null;
             if ($command->kind === 'open') {
-                foreach ($positions as $candidate) {
-                    if (($candidate['tradeData']['label'] ?? '') === 'dk-'.$command->command_id) {
-                        $remote = $candidate;
-                        break;
-                    }
+                $matches = array_values(array_filter($positions, fn (array $candidate): bool => ($candidate['tradeData']['label'] ?? '') === 'dk-'.$command->command_id));
+                if (count($matches) > 1 || (count($matches) === 1 && ! $this->positionMatches($copy, $matches[0], $command))) {
+                    $this->identityMismatch($copy, $command);
+
+                    continue;
                 }
+                $remote = $matches[0] ?? null;
                 if ($remote) {
                     $volume = (int) $remote['tradeData']['volume'];
-                    if ($volume >= $command->requested_volume || $this->terminalOpenOrder($client, $command, (string) $remote['positionId'])) {
+                    if ($volume >= $command->requested_volume || $this->terminalOpenOrder($client, $command, $copy, (string) $remote['positionId'])) {
                         $this->complete($command, $copy, (string) $remote['positionId'], $volume, $leaseOwner);
 
                         continue;
@@ -294,9 +352,17 @@ class DemoCopier
                         'ctidTraderAccountId' => (int) $command->payload['ctidTraderAccountId'],
                         'fromTimestamp' => $command->sent_at->subMinute()->getTimestampMs(), 'toTimestamp' => now()->getTimestampMs(),
                     ], 2176);
-                    foreach ($history['order'] ?? [] as $order) {
-                        if (($order['clientOrderId'] ?? null) !== $command->command_id) {
-                            continue;
+                    $orders = array_values(array_filter($history['order'] ?? [], fn (array $order): bool => ($order['clientOrderId'] ?? null) === $command->command_id));
+                    if ((string) ($history['ctidTraderAccountId'] ?? '') !== (string) $command->payload['ctidTraderAccountId'] || count($orders) > 1) {
+                        $this->identityMismatch($copy, $command);
+
+                        continue;
+                    }
+                    foreach ($orders as $order) {
+                        if (! $this->orderMatches($copy, $order, $copy->follower_position_id ?? $command->broker_position_id)) {
+                            $this->identityMismatch($copy, $command);
+
+                            continue 2;
                         }
                         $status = $order['orderStatus'] ?? null;
                         if (in_array($status, [3, 4, 5, 'ORDER_STATUS_REJECTED', 'ORDER_STATUS_EXPIRED', 'ORDER_STATUS_CANCELLED'], true) && (int) ($order['executedVolume'] ?? 0) === 0) {
@@ -312,7 +378,17 @@ class DemoCopier
                     }
                 }
             } else {
+                if ($this->mapping->targetId($copy) === null || $this->mapping->side($copy) === null) {
+                    $this->identityMismatch($copy, $command);
+
+                    continue;
+                }
                 $remote = $positions[$copy->follower_position_id] ?? null;
+                if ($remote && ! $this->positionMatches($copy, $remote, $command)) {
+                    $this->identityMismatch($copy, $command);
+
+                    continue;
+                }
                 $volume = (int) ($remote['tradeData']['volume'] ?? 0);
                 if (($command->kind === 'close' && $volume <= $command->before_volume - $command->requested_volume)
                     || ($command->kind === 'amend' && $remote && $this->protectionMatches($command->payload, $remote))) {
@@ -321,20 +397,89 @@ class DemoCopier
                     continue;
                 }
             }
-            $command->update(['status' => 'unknown', 'error_code' => 'execution_requires_reconciliation']);
+            $command->update(['status' => 'unknown', 'error_code' => $command->error_code === 'position_identity_mismatch' ? 'position_identity_mismatch' : 'execution_requires_reconciliation']);
         }
     }
 
-    private function terminalOpenOrder(DemoClientContract $client, CTraderCommand $command, string $positionId): bool
+    private function terminalOpenOrder(DemoClientContract $client, CTraderCommand $command, CTraderCopy $copy, string $positionId): bool
     {
         $history = $client->request(2183, ['ctidTraderAccountId' => (int) $command->payload['ctidTraderAccountId'], 'positionId' => (int) $positionId], 2184);
-        foreach ($history['order'] ?? [] as $order) {
-            if (($order['clientOrderId'] ?? null) === $command->command_id && in_array($order['orderStatus'] ?? null, [2, 3, 4, 5, 'ORDER_STATUS_FILLED', 'ORDER_STATUS_REJECTED', 'ORDER_STATUS_EXPIRED', 'ORDER_STATUS_CANCELLED'], true)) {
+        $orders = array_values(array_filter($history['order'] ?? [], fn (array $order): bool => ($order['clientOrderId'] ?? null) === $command->command_id));
+        if ((string) ($history['ctidTraderAccountId'] ?? '') !== (string) $command->payload['ctidTraderAccountId'] || count($orders) > 1) {
+            $this->identityMismatch($copy, $command);
+
+            return false;
+        }
+        foreach ($orders as $order) {
+            if (! $this->orderMatches($copy, $order, $positionId)) {
+                $this->identityMismatch($copy, $command);
+
+                return false;
+            }
+            if (in_array($order['orderStatus'] ?? null, [2, 3, 4, 5, 'ORDER_STATUS_FILLED', 'ORDER_STATUS_REJECTED', 'ORDER_STATUS_EXPIRED', 'ORDER_STATUS_CANCELLED'], true)) {
                 return true;
             }
         }
 
         return false;
+    }
+
+    private function sourceMatches(CopyRule $rule, CTraderCopy $copy, array $position): bool
+    {
+        if ($this->positionSide($position) !== $this->mapping->side($copy)) {
+            return false;
+        }
+        $sourceId = (string) ($position['tradeData']['symbolId'] ?? '');
+        if ($copy->source_broker_symbol_id !== null) {
+            return $sourceId === $copy->source_broker_symbol_id;
+        }
+
+        $symbol = CTraderSymbol::where('trading_account_id', $rule->master_account_id)->where('broker_symbol_id', $sourceId)->first(['name']);
+
+        return $symbol?->name === $copy->symbol;
+    }
+
+    private function positionMatches(CTraderCopy $copy, array $position, ?CTraderCommand $command = null): bool
+    {
+        $expectedId = $copy->follower_position_id ?? $command?->broker_position_id;
+        $symbolId = $this->mapping->targetId($copy);
+        $side = $this->mapping->side($copy);
+
+        return $symbolId !== null && $side !== null
+            && preg_match('/^[1-9][0-9]{0,18}$/D', (string) ($position['positionId'] ?? '')) === 1
+            && (string) ($position['tradeData']['symbolId'] ?? '') === $symbolId
+            && $this->positionSide($position) === $side
+            && ($command?->kind !== 'open' || ($position['tradeData']['label'] ?? null) === 'dk-'.$command->command_id)
+            && ($expectedId === null || (string) ($position['positionId'] ?? '') === $expectedId);
+    }
+
+    private function orderMatches(CTraderCopy $copy, array $order, ?string $positionId = null): bool
+    {
+        $symbolId = $this->mapping->targetId($copy);
+        $side = $this->mapping->side($copy);
+
+        return $symbolId !== null && $side !== null
+            && (string) ($order['tradeData']['symbolId'] ?? '') === $symbolId
+            && $this->positionSide($order) === $side
+            && ($positionId === null || (string) ($order['positionId'] ?? '') === $positionId);
+    }
+
+    private function positionSide(array $position): ?int
+    {
+        return match ($position['tradeData']['tradeSide'] ?? null) {
+            1, '1', 'BUY' => 1,
+            2, '2', 'SELL' => 2,
+            default => null,
+        };
+    }
+
+    private function identityMismatch(CTraderCopy $copy, ?CTraderCommand $command = null): void
+    {
+        if ($copy->status !== 'needs_review') {
+            AuditEntry::create(['user_id' => $copy->user_id, 'action' => 'ctrader.position_identity_mismatch', 'context' => ['copy_id' => $copy->id]]);
+        }
+        $copy->update(['status' => 'needs_review']);
+        $command?->update(['status' => 'unknown', 'error_code' => 'position_identity_mismatch']);
     }
 
     private function complete(CTraderCommand $command, CTraderCopy $copy, string $positionId, int $volume, string $leaseOwner, string $orderId = ''): void

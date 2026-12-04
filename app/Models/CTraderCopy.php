@@ -24,6 +24,9 @@ class CTraderCopy extends Model
     protected function casts(): array
     {
         return [
+            'source_broker_symbol_id' => 'string',
+            'target_broker_symbol_id' => 'string',
+            'source_side' => 'integer',
             'master_initial_volume' => 'integer',
             'follower_initial_volume' => 'integer',
             'follower_volume' => 'integer',
