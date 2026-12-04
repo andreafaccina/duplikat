@@ -18,11 +18,43 @@ const terminal = reactive({ name: '', platform: 'mt5', login: '', server: '', ma
 const terminalServerUrl = window.location.origin;
 const executions = ref([]), nextExecutions = ref(null), audits = ref([]), nextAudit = ref(null);
 const auth = reactive({ name: '', email: '', password: '', password_confirmation: '' });
+const securityLinks = (() => {
+    const url = new URL(window.location.href), params = url.searchParams;
+    const rawToken = params.get('reset_token'), rawVerification = params.get('verify_email');
+    const resetToken = rawToken && /^[a-f0-9]{64}$/i.test(rawToken) ? rawToken : '';
+    const resetEmail = params.get('email') || '', verificationReturn = params.has('email_verified');
+    let verification = '', invalidVerification = false;
+    if (rawVerification) {
+        try {
+            const target = new URL(rawVerification, window.location.origin);
+            if (!rawVerification.startsWith('/') || rawVerification.startsWith('//') || target.origin !== window.location.origin || target.username || target.password || target.hash || !/^\/email\/verify\/[1-9][0-9]*\/[a-f0-9]{40}$/.test(target.pathname) || !/^[0-9]+$/.test(target.searchParams.get('expires') || '') || !/^[a-f0-9]{64}$/.test(target.searchParams.get('signature') || '')) throw new Error('invalid verification link');
+            verification = target.pathname + target.search;
+        } catch { invalidVerification = true; }
+    }
+    if (params.has('reset_token') || params.has('verify_email') || params.has('email_verified')) {
+        ['reset_token', 'verify_email', 'email_verified'].forEach(key => params.delete(key));
+        if (rawToken) params.delete('email');
+        window.history.replaceState({}, '', url.pathname + (params.size ? `?${params}` : '') + url.hash);
+    }
+    return { resetToken, resetEmail, verification, verificationReturn, invalidReset: !!rawToken && !resetToken, invalidVerification };
+})();
+const authMode = ref(securityLinks.resetToken ? 'reset' : securityLinks.invalidReset ? 'forgot' : 'login');
+const verificationLink = ref(securityLinks.verification), authNotice = ref('');
+const recoveryLogin = ref(false), challenge = reactive({ code: '', recovery_code: '' });
+const reset = reactive({ email: securityLinks.resetEmail, token: securityLinks.resetToken, password: '', password_confirmation: '' });
+securityLinks.resetToken = ''; securityLinks.resetEmail = ''; securityLinks.verification = '';
+const security = ref({ email_verified: false, two_factor_enabled: false, recovery_codes_remaining: 0 }), securityLoaded = ref(false);
+const enrollment = ref(null), recoveryCodes = ref([]), enrollmentCode = ref('');
+const securityPassword = reactive({ current_password: '', password: '', password_confirmation: '', code: '', recovery_code: '' });
+const factorPassword = ref(''), factorCode = ref(''), factorRecovery = ref(''), useFactorRecovery = ref(false);
+const passwordUsesRecovery = ref(false);
+const authHeading = computed(() => authMode.value === 'challenge' ? 'Conferma il tuo accesso.' : authMode.value === 'forgot' ? 'Recupera la password.' : authMode.value === 'reset' ? 'Scegli una nuova password.' : register.value ? 'Crea il tuo spazio.' : 'Il tuo cockpit ti aspetta.');
+if (securityLinks.invalidReset || securityLinks.invalidVerification) error.value = 'Il link non è valido. Richiedi una nuova email.';
 const account = reactive({ name: '', platform: 'mt5', broker: '', login: '', mode: 'paper', maxOrder: 1, maxExposure: 5 });
 const rule = reactive({ master_account_id: '', follower_account_id: '', multiplier: 1, symbols: ['EURUSD', 'GBPUSD'] });
 const event = reactive({ master_account_id: '', position_ref: '', symbol: 'EURUSD', side: 'buy', lots: 0.1 });
 const symbols = ['EURUSD', 'GBPUSD'];
-const nav = [{ key: 'cockpit', label: 'Cockpit', icon: 'grid-1x2' }, { key: 'accounts', label: 'Conti di trading', icon: 'wallet2' }, { key: 'ctrader', label: 'cTrader demo', icon: 'plug' }, { key: 'terminals', label: 'MT4 / MT5 demo', icon: 'pc-display' }, { key: 'rules', label: 'Impostazioni copia', icon: 'sliders' }, { key: 'activity', label: 'Registro operazioni', icon: 'activity' }, { key: 'billing', label: 'Abbonamento', icon: 'credit-card' }, { key: 'audit', label: 'Audit configurazione', icon: 'shield-check' }, { key: 'billing-plans', label: 'Amministrazione piani', icon: 'gear' }];
+const nav = [{ key: 'cockpit', label: 'Cockpit', icon: 'grid-1x2' }, { key: 'accounts', label: 'Conti di trading', icon: 'wallet2' }, { key: 'ctrader', label: 'cTrader demo', icon: 'plug' }, { key: 'terminals', label: 'MT4 / MT5 demo', icon: 'pc-display' }, { key: 'rules', label: 'Impostazioni copia', icon: 'sliders' }, { key: 'activity', label: 'Registro operazioni', icon: 'activity' }, { key: 'billing', label: 'Abbonamento', icon: 'credit-card' }, { key: 'security', label: 'Sicurezza account', icon: 'shield-lock' }, { key: 'audit', label: 'Audit configurazione', icon: 'shield-check' }, { key: 'billing-plans', label: 'Amministrazione piani', icon: 'gear' }];
 const visibleNav = computed(() => nav.filter(item => item.key !== 'billing-plans' || user.value?.is_admin));
 const title = computed(() => nav.find(n => n.key === page.value)?.label);
 const accountName = id => data.value.accounts.find(a => a.id === id)?.name || `Conto #${id}`;
@@ -105,7 +137,96 @@ watch(panel, async (value, previous) => {
 watch(page, () => { terminalToken.value = ''; cancelSubscriptionConfirmation.value = false; if (panel.value === 'terminal-token') panel.value = null; });
 watch(billingProvider, () => { recurringConsents.clear(); });
 watch(user, value => { if (!value) { terminalToken.value = ''; panel.value = null; checkoutRequests.clear(); recurringConsents.clear(); billing.value = { configured: false, stripe_mode: 'test', plans: [], entitlement: null, subscription: null, invoices: [] }; billingLoaded.value = false; billingPlans.value = []; billingPlansLoaded.value = false; billingProviders.value = []; billingProvidersLoaded.value = false; cancelSubscriptionConfirmation.value = false; } });
+watch(page, (value, previous) => { if (previous === 'security' && value !== 'security') clearAccountSecrets(); });
+watch(user, value => { if (!value) { clearAccountSecrets(); securityLoaded.value = false; auth.password = ''; auth.password_confirmation = ''; } });
+watch(recoveryLogin, () => { challenge.code = ''; challenge.recovery_code = ''; });
+watch(useFactorRecovery, () => { factorCode.value = ''; factorRecovery.value = ''; });
+watch(passwordUsesRecovery, () => { securityPassword.code = ''; securityPassword.recovery_code = ''; });
 async function refresh() { data.value = await api('/overview'); user.value = data.value.user; }
+async function loadSecurity() { security.value = await api('/security'); securityLoaded.value = true; }
+function clearAccountSecrets() {
+    enrollment.value = null; recoveryCodes.value = []; enrollmentCode.value = '';
+    factorPassword.value = ''; factorCode.value = ''; factorRecovery.value = '';
+    Object.assign(securityPassword, { current_password: '', password: '', password_confirmation: '', code: '', recovery_code: '' });
+}
+function showLogin() {
+    authMode.value = 'login'; register.value = false; auth.password = ''; auth.password_confirmation = '';
+    reset.token = ''; reset.password = ''; reset.password_confirmation = ''; challenge.code = ''; challenge.recovery_code = '';
+    error.value = ''; authNotice.value = '';
+}
+async function verifyPendingEmail() {
+    if (!verificationLink.value || !user.value) return;
+    const path = verificationLink.value; verificationLink.value = '';
+    const response = await fetch(path, { credentials: 'same-origin', headers: { Accept: 'application/json' } });
+    const result = await response.json();
+    if (!response.ok) { const failure = new Error(result.message || 'Link di verifica non valido o scaduto. Richiedi una nuova email.'); failure.status = response.status; throw failure; }
+    await refresh(); await loadSecurity(); page.value = 'security'; authNotice.value = '';
+    success.value = 'Indirizzo email confermato.';
+}
+async function completeSignIn() {
+    authMode.value = 'login'; recoveryLogin.value = false; challenge.code = ''; challenge.recovery_code = '';
+    await refresh(); await loadActivity(); await verifyPendingEmail();
+}
+async function submitChallenge() {
+    await run(async () => {
+        try { await api('/two-factor/challenge', 'POST', recoveryLogin.value ? { recovery_code: challenge.recovery_code } : { code: challenge.code }); }
+        catch (failure) { if (failure.status === 401) authMode.value = 'login'; throw failure; }
+        finally { challenge.code = ''; challenge.recovery_code = ''; }
+        await completeSignIn();
+    });
+}
+async function cancelChallenge() { await run(async () => { await api('/two-factor/challenge', 'DELETE'); showLogin(); }); }
+async function forgotPassword() {
+    await run(async () => { const result = await api('/forgot-password', 'POST', { email: auth.email }); authNotice.value = result.message || 'Se l’indirizzo è registrato, riceverai un link per impostare una nuova password.'; });
+}
+async function resetPassword() {
+    await run(async () => {
+        try { await api('/reset-password', 'POST', reset); }
+        finally { reset.password = ''; reset.password_confirmation = ''; }
+        showLogin(); auth.email = reset.email; authNotice.value = 'Password aggiornata. Accedi con la nuova password; il secondo fattore resta necessario se era attivo.';
+    });
+}
+async function resendVerification() {
+    await run(async () => { await api('/email/verification-notification', 'POST'); }, 'Richiesta di verifica ricevuta. Controlla la tua casella email.');
+}
+async function beginEnrollment() {
+    await run(async () => {
+        recoveryCodes.value = [];
+        try { enrollment.value = await api('/security/two-factor/setup', 'POST', { current_password: factorPassword.value }); }
+        finally { factorPassword.value = ''; }
+    });
+}
+async function confirmEnrollment() {
+    await run(async () => {
+        let result;
+        try { result = await api('/security/two-factor/confirm', 'POST', { code: enrollmentCode.value }); }
+        finally { enrollmentCode.value = ''; }
+        enrollment.value = null; recoveryCodes.value = result.recovery_codes || []; await loadSecurity();
+    }, 'Autenticazione a due fattori attivata. Conserva ora i codici di recupero.');
+}
+async function manageTwoFactor(action) {
+    await run(async () => {
+        let result;
+        const proof = useFactorRecovery.value ? { recovery_code: factorRecovery.value } : { code: factorCode.value };
+        try { result = await api(action === 'disable' ? '/security/two-factor' : '/security/two-factor/recovery-codes', action === 'disable' ? 'DELETE' : 'POST', { current_password: factorPassword.value, ...proof }); }
+        finally { factorPassword.value = ''; factorCode.value = ''; factorRecovery.value = ''; }
+        recoveryCodes.value = action === 'disable' ? [] : result.recovery_codes || []; await loadSecurity();
+    }, action === 'disable' ? 'Autenticazione a due fattori disattivata.' : 'Nuovi codici creati. I precedenti non sono più utilizzabili.');
+}
+async function changePassword() {
+    await run(async () => {
+        const { current_password, password, password_confirmation } = securityPassword;
+        const proof = security.value.two_factor_enabled ? passwordUsesRecovery.value ? { recovery_code: securityPassword.recovery_code } : { code: securityPassword.code } : {};
+        try { await api('/security/password', 'PATCH', { current_password, password, password_confirmation, ...proof }); }
+        finally { Object.assign(securityPassword, { current_password: '', password: '', password_confirmation: '', code: '', recovery_code: '' }); }
+        await refresh();
+    }, 'Password aggiornata. Le altre sessioni richiederanno un nuovo accesso.');
+}
+async function copyEnrollmentKey() {
+    if (!enrollment.value?.secret) return;
+    try { await navigator.clipboard.writeText(enrollment.value.secret); success.value = 'Chiave copiata. Incollala soltanto nella tua app di autenticazione.'; }
+    catch { error.value = 'Copia la chiave selezionandola nel campo.'; }
+}
 async function loadCtrader() { ctrader.value = await api('/ctrader/status'); ctraderLoaded.value = true; }
 async function loadTerminals() { terminals.value = await api('/terminals'); terminalsLoaded.value = true; }
 async function loadBilling() {
@@ -248,11 +369,17 @@ async function run(fn, message = '') {
     catch (e) { error.value = e.message; if (e.status === 401) user.value = null; }
     finally { busy.value = false; }
 }
-async function navigate(key) { if (key === 'billing-plans' && !user.value?.is_admin) return; page.value = key; await run(async () => { if (key === 'activity') await loadActivity(); if (key === 'audit') await loadAudit(); if (key === 'ctrader') await loadCtrader(); if (key === 'terminals') await loadTerminals(); if (key === 'billing') await loadBilling(); if (key === 'billing-plans') await loadBillingPlans(); }); }
+async function navigate(key) { if (key === 'billing-plans' && !user.value?.is_admin) return; page.value = key; await run(async () => { if (key === 'activity') await loadActivity(); if (key === 'audit') await loadAudit(); if (key === 'ctrader') await loadCtrader(); if (key === 'terminals') await loadTerminals(); if (key === 'billing') await loadBilling(); if (key === 'billing-plans') await loadBillingPlans(); if (key === 'security') await loadSecurity(); }); }
 async function signIn() {
-    await run(async () => { await api(register.value ? '/register' : '/login', 'POST', auth); auth.password = ''; auth.password_confirmation = ''; await refresh(); await loadActivity(); });
+    await run(async () => {
+        let result;
+        try { result = await api(register.value ? '/register' : '/login', 'POST', auth); }
+        finally { auth.password = ''; auth.password_confirmation = ''; }
+        if (result.two_factor_required) { authMode.value = 'challenge'; register.value = false; recoveryLogin.value = false; authNotice.value = ''; return; }
+        await completeSignIn();
+    });
 }
-async function logout() { await run(async () => { await api('/logout', 'POST'); window.location.reload(); }); }
+async function logout() { await run(async () => { clearAccountSecrets(); verificationLink.value = ''; reset.token = ''; await api('/logout', 'POST'); window.location.reload(); }); }
 function showPanel(type, item = null) {
     panel.value = type; editId.value = item?.id || null; error.value = ''; success.value = '';
     if (type === 'account') Object.assign(account, { name: item?.name || '', platform: item?.platform || 'mt5', broker: item?.broker || '', login: item?.login || '', mode: item?.mode || 'paper', maxOrder: (item?.max_order_micros ?? 1000000) / 1000000, maxExposure: (item?.max_exposure_micros ?? 5000000) / 1000000 });
@@ -299,7 +426,12 @@ function onKey(e) {
     }
 }
 onMounted(async () => {
-    try { await refresh(); await loadActivity(); } catch (e) { if (e.status !== 401) error.value = e.message; } finally { loading.value = false; }
+    try { if (authMode.value !== 'reset') { await refresh(); await loadActivity(); await verifyPendingEmail(); } } catch (e) { if (e.status !== 401) error.value = e.message; } finally { loading.value = false; }
+    if (securityLinks.verificationReturn && user.value) {
+        page.value = 'security';
+        await run(() => loadSecurity());
+        if (security.value.email_verified) success.value = 'Indirizzo email confermato.';
+    }
     const callbackResult = new URLSearchParams(window.location.search).get('ctrader');
     if (callbackResult && user.value) {
         page.value = 'ctrader';
@@ -319,7 +451,7 @@ onMounted(async () => {
     window.addEventListener('keydown', onKey);
     timer = setInterval(async () => { if (!user.value || busy.value || document.hidden || panel.value) return; try { await refresh(); if (page.value === 'ctrader') await loadCtrader(); if (page.value === 'terminals') await loadTerminals(); if (page.value === 'billing') await loadBilling(); } catch (e) { if (e.status === 401) user.value = null; } }, 7000);
 });
-onUnmounted(() => { clearInterval(timer); window.removeEventListener('keydown', onKey); });
+onUnmounted(() => { clearAccountSecrets(); reset.token = ''; verificationLink.value = ''; clearInterval(timer); window.removeEventListener('keydown', onKey); });
 </script>
 
 <template>
@@ -331,17 +463,27 @@ onUnmounted(() => { clearInterval(timer); window.removeEventListener('keydown', 
                 <div class="flow-preview"><div><i aria-hidden="true" class="bi bi-broadcast"></i><span>Master account</span><b>MT5</b></div><div class="flow-line"></div><div><i aria-hidden="true" class="bi bi-diagram-3"></i><span>Le tue regole</span><b>× 1.00</b></div><div class="flow-line"></div><div><i aria-hidden="true" class="bi bi-wallet2"></i><span>Follower accounts</span><b>MT4 · cTrader</b></div></div>
             </div><small>Duplikat Trade Copier · Ambiente di simulazione</small>
         </aside>
-        <main class="auth-main"><div class="auth-form"><span class="eyebrow">BENVENUTO IN DUPLIKAT</span><h2>{{ register ? 'Crea il tuo spazio.' : 'Il tuo cockpit ti aspetta.' }}</h2><p class="text-secondary mb-4">{{ register ? 'Configura la tua prima copia in modalità paper.' : 'Accedi per gestire conti e impostazioni di copia.' }}</p>
+        <main class="auth-main"><div class="auth-form"><span class="eyebrow">BENVENUTO IN DUPLIKAT</span><h2>{{ authHeading }}</h2>
+            <p v-if="authMode === 'login'" class="text-secondary mb-4">{{ register ? 'Configura la tua prima copia in modalità paper.' : 'Accedi per gestire conti e impostazioni di copia.' }}</p>
+            <p v-else-if="authMode === 'challenge'" class="text-secondary mb-4">La password &egrave; corretta. Completa l'accesso con il secondo fattore.</p>
+            <p v-else-if="authMode === 'forgot'" class="text-secondary mb-4">Richiedi un link per impostare una nuova password.</p>
+            <p v-else class="text-secondary mb-4">Il link pu&ograve; essere usato una sola volta e ha una scadenza.</p>
             <div v-if="error" class="alert alert-danger" role="alert">{{ error }}</div>
-            <form @submit.prevent="signIn"><label v-if="register" class="field">Nome<input v-model="auth.name" class="form-control" required maxlength="80" autocomplete="name"></label><label class="field">Email<input v-model="auth.email" type="email" class="form-control" required autocomplete="username" placeholder="nome@azienda.it"></label><label class="field">Password<input v-model="auth.password" type="password" class="form-control" required :minlength="register ? 12 : 1" :autocomplete="register ? 'new-password' : 'current-password'"></label><template v-if="register"><small class="text-secondary d-block mb-3">Almeno 12 caratteri, con lettere e numeri.</small><label class="field">Conferma password<input v-model="auth.password_confirmation" type="password" class="form-control" required autocomplete="new-password"></label></template><button class="btn btn-primary w-100 py-3" :disabled="busy">{{ busy ? 'Attendi…' : register ? 'Crea account' : 'Accedi al cockpit' }}</button></form>
-            <p class="mt-4 text-secondary">{{ register ? 'Hai già un account?' : 'Prima volta qui?' }} <button class="btn-link-inline" @click="register = !register; error = ''">{{ register ? 'Accedi' : 'Crea un account' }}</button></p><div class="auth-note"><i aria-hidden="true" class="bi bi-shield-check"></i><span>Ambiente paper: nessun ordine viene inviato ai broker.</span></div>
+            <div v-if="authNotice" class="alert alert-info" role="status">{{ authNotice }}</div>
+            <div v-if="verificationLink" class="alert alert-info" role="status">Accedi con l'account destinatario per confermare il tuo indirizzo email.</div>
+            <form v-if="authMode === 'login'" @submit.prevent="signIn"><label v-if="register" class="field">Nome<input v-model="auth.name" class="form-control" required maxlength="80" autocomplete="name"></label><label class="field">Email<input v-model="auth.email" type="email" class="form-control" required autocomplete="username" placeholder="nome@azienda.it"></label><label class="field">Password<input v-model="auth.password" type="password" class="form-control" required :minlength="register ? 12 : 1" :autocomplete="register ? 'new-password' : 'current-password'"></label><template v-if="register"><small class="text-secondary d-block mb-3">Almeno 12 caratteri, con lettere e numeri.</small><label class="field">Conferma password<input v-model="auth.password_confirmation" type="password" class="form-control" required autocomplete="new-password"></label></template><button class="btn btn-primary w-100 py-3" :disabled="busy">{{ busy ? 'Attendi…' : register ? 'Crea account' : 'Accedi al cockpit' }}</button><button v-if="!register" class="btn-link-inline mt-3" type="button" :disabled="busy" @click="authMode = 'forgot'; auth.password = ''; error = ''; authNotice = ''">Password dimenticata?</button></form>
+            <form v-else-if="authMode === 'challenge'" @submit.prevent="submitChallenge"><label v-if="!recoveryLogin" class="field">Codice di autenticazione<input v-model="challenge.code" class="form-control security-code" required type="text" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code"></label><label v-else class="field">Codice di recupero per l'accesso<input v-model="challenge.recovery_code" class="form-control security-code" required autocomplete="off" spellcheck="false" maxlength="100"></label><button class="btn btn-primary w-100" :disabled="busy">Verifica e accedi</button><div class="security-auth-actions"><button class="btn-link-inline" type="button" :disabled="busy" @click="recoveryLogin = !recoveryLogin; error = ''">{{ recoveryLogin ? 'Usa il codice dell’app' : 'Usa un codice di recupero' }}</button><button class="btn-link-inline" type="button" :disabled="busy" @click="cancelChallenge">Annulla accesso</button></div></form>
+            <form v-else-if="authMode === 'forgot'" @submit.prevent="forgotPassword"><label class="field">Email<input v-model="auth.email" class="form-control" type="email" required autocomplete="email"></label><button class="btn btn-primary w-100" :disabled="busy">Invia link di recupero</button><button class="btn-link-inline mt-3" type="button" :disabled="busy" @click="showLogin">Torna all'accesso</button></form>
+            <form v-else-if="authMode === 'reset'" @submit.prevent="resetPassword"><label class="field">Email del recupero<input :value="reset.email" class="form-control" type="email" readonly autocomplete="username"></label><label class="field">Nuova password<input v-model="reset.password" class="form-control" type="password" required minlength="12" autocomplete="new-password"></label><label class="field">Conferma nuova password<input v-model="reset.password_confirmation" class="form-control" type="password" required minlength="12" autocomplete="new-password"></label><p class="help-text">Almeno 12 caratteri, con lettere e numeri.</p><button class="btn btn-primary w-100" :disabled="busy">Salva nuova password</button><button class="btn-link-inline mt-3" type="button" :disabled="busy" @click="showLogin">Torna all'accesso</button></form>
+            <p v-if="authMode === 'login'" class="mt-4 text-secondary">{{ register ? 'Hai già un account?' : 'Prima volta qui?' }} <button class="btn-link-inline" :disabled="busy" @click="register = !register; auth.password = ''; auth.password_confirmation = ''; error = ''; authNotice = ''">{{ register ? 'Accedi' : 'Crea un account' }}</button></p><div class="auth-note"><i aria-hidden="true" class="bi bi-shield-check"></i><span>Le credenziali e i codici di sicurezza restano riservati.</span></div>
         </div></main>
     </div>
     <div v-else class="app-layout">
         <aside class="sidebar" :inert="panel ? true : undefined"><a class="brand" href="/"><span class="brand-mark">d</span>duplikat<span class="brand-dot">.</span></a><div class="workspace-label">IL TUO WORKSPACE</div><nav aria-label="Navigazione principale"><button v-for="n in visibleNav" :key="n.key" :class="['nav-item', { active: page === n.key }]" @click="navigate(n.key)"><i aria-hidden="true" :class="`bi bi-${n.icon}`"></i>{{ n.label }}</button></nav><div class="sidebar-note"><i aria-hidden="true" class="bi bi-bezier2"></i><strong>Prova la tua configurazione</strong><p>Apri una posizione paper e verifica la copia sui follower.</p><button class="btn btn-outline-light btn-sm" @click="showPanel('event')">Simula un trade</button></div><div class="sidebar-bottom"><span class="avatar">{{ user.name.slice(0, 1).toUpperCase() }}</span><div><strong>{{ user.name }}</strong><small>Workspace personale</small></div><button class="icon-btn" aria-label="Esci" :disabled="busy" @click="logout"><i aria-hidden="true" class="bi bi-box-arrow-right"></i></button></div></aside>
         <div class="main-shell" :inert="panel ? true : undefined"><header class="topbar"><div class="breadcrumb-custom">Workspace <span>/</span> <strong>{{ title }}</strong></div><div class="d-flex align-items-center gap-3"><span class="paper-badge"><i aria-hidden="true" class="bi bi-circle-fill"></i> {{ hasDemoAccounts ? 'PAPER + DEMO' : 'PAPER MODE' }}</span><span class="topbar-email">{{ user.email }}</span></div></header>
-            <main class="workspace"><div class="page-heading"><div><span class="eyebrow">TRADE COPIER</span><h1>{{ title }}</h1><p>{{ page === 'cockpit' ? 'Una visione chiara della tua rete di copia.' : page === 'accounts' ? 'Gestisci i conti e i limiti di esposizione.' : page === 'rules' ? 'Definisci cosa copiare, dove e con quale dimensione.' : page === 'ctrader' ? 'Autorizzazione, conti demo e stato delle esecuzioni.' : page === 'terminals' ? 'Collega gli Expert Advisor ai tuoi conti MetaTrader demo.' : page === 'billing' ? 'Il tuo piano, le copie incluse e il consumo del mese.' : page === 'billing-plans' ? 'Configura i piani disponibili e i limiti delle nuove attivazioni.' : 'Ogni evento, con una traccia verificabile.' }}</p></div><button v-if="!['ctrader', 'terminals', 'billing', 'billing-plans'].includes(page)" class="btn btn-primary" @click="showPanel(page === 'rules' ? 'rule' : 'account')"><i aria-hidden="true" class="bi bi-plus-lg me-2"></i>{{ page === 'rules' ? 'Nuova regola' : 'Aggiungi conto' }}</button></div>
+            <main class="workspace"><div class="page-heading"><div><span class="eyebrow">TRADE COPIER</span><h1>{{ title }}</h1><p>{{ page === 'cockpit' ? 'Una visione chiara della tua rete di copia.' : page === 'accounts' ? 'Gestisci i conti e i limiti di esposizione.' : page === 'rules' ? 'Definisci cosa copiare, dove e con quale dimensione.' : page === 'ctrader' ? 'Autorizzazione, conti demo e stato delle esecuzioni.' : page === 'terminals' ? 'Collega gli Expert Advisor ai tuoi conti MetaTrader demo.' : page === 'billing' ? 'Il tuo piano, le copie incluse e il consumo del mese.' : page === 'security' ? 'Proteggi accesso, email e credenziali del tuo account.' : page === 'billing-plans' ? 'Configura i piani disponibili e i limiti delle nuove attivazioni.' : 'Ogni evento, con una traccia verificabile.' }}</p></div><button v-if="!['ctrader', 'terminals', 'billing', 'billing-plans', 'security'].includes(page)" class="btn btn-primary" @click="showPanel(page === 'rules' ? 'rule' : 'account')"><i aria-hidden="true" class="bi bi-plus-lg me-2"></i>{{ page === 'rules' ? 'Nuova regola' : 'Aggiungi conto' }}</button></div>
                 <div v-if="error" class="alert alert-danger" role="alert">{{ error }}</div><div v-if="success" class="alert alert-success" role="status">{{ success }}</div><div class="simulation-banner"><i aria-hidden="true" class="bi bi-info-circle"></i><span v-if="hasDemoAccounts || ['ctrader', 'terminals'].includes(page)"><strong>Paper e conti demo.</strong> Solo i conti autorizzati tramite i connettori possono inviare ordini demo al broker. Il trading live è escluso.</span><span v-else><strong>Ambiente di simulazione.</strong> I conti paper non sono collegati ai broker. Per autorizzare conti demo usa la sezione del connettore.</span></div>
+                <div v-if="user.email_verified_at === null && page !== 'security'" class="alert alert-info security-email-notice" role="status"><span>Il tuo indirizzo email deve ancora essere confermato.</span><button class="btn-link-inline" :disabled="busy" @click="navigate('security')">Verifica email</button></div>
                 <template v-if="page === 'cockpit'">
                     <div class="stats-grid"><div class="stat-card"><span>Conti configurati<i aria-hidden="true" class="bi bi-wallet2"></i></span><strong>{{ data.stats.accounts }}</strong><small>MT4, MT5, cTrader e paper</small></div><div class="stat-card"><span>Regole attive<i aria-hidden="true" class="bi bi-diagram-3"></i></span><strong>{{ data.stats.active_rules }}</strong><small>Collegamenti master / follower</small></div><div class="stat-card"><span>Posizioni aperte<i aria-hidden="true" class="bi bi-bar-chart-line"></i></span><strong>{{ data.stats.open_positions }}</strong><small>Posizioni simulate sui follower</small></div><div class="stat-card"><span>In elaborazione<i aria-hidden="true" class="bi bi-hourglass-split"></i></span><strong>{{ data.stats.pending }}</strong><small>{{ data.stats.simulated }} simulate · {{ data.stats.rejected }} rifiutate</small></div></div>
                     <div class="control-strip"><div class="control-icon" :class="{ paused: user.copy_paused }"><i aria-hidden="true" :class="`bi bi-${user.copy_paused ? 'pause' : 'play'}-fill`"></i></div><div><strong>{{ user.copy_paused ? 'Nuove aperture sospese' : hasDemoAccounts ? 'Copia paper e demo abilitata' : 'Copia paper abilitata' }}</strong><p>Le chiusure restano consentite anche durante la sospensione.</p></div><button class="btn btn-outline-secondary ms-auto" :disabled="busy" @click="togglePause">{{ user.copy_paused ? 'Riprendi copia' : 'Sospendi aperture' }}</button></div>
@@ -444,6 +586,21 @@ onUnmounted(() => { clearInterval(timer); window.removeEventListener('keydown', 
                             <div v-if="billing.pending_checkout?.status === 'completed' && canSubscribe" class="feature-note">Conferma del pagamento in attesa. Aggiorna il piano per verificare l’attivazione; non occorre effettuare un secondo pagamento.</div>
                         </section>
                         <section class="surface"><div class="section-heading"><div><h2>Storico pagamenti</h2><p>Pagamenti confermati e documenti disponibili per il tuo account.</p></div></div><div v-if="!billing.invoices.length" class="compact-empty">Nessun pagamento registrato.</div><div v-else class="table-responsive"><table class="table"><thead><tr><th>Provider</th><th>Data pagamento</th><th>Importo pagato</th><th>Stato</th><th>Documento</th></tr></thead><tbody><tr v-for="invoice in billing.invoices" :key="invoice.id"><td>{{ providerName(invoice.provider || 'stripe') }}</td><td>{{ invoice.paid_at ? time(invoice.paid_at) : '—' }}</td><td>{{ money(invoice.amount_paid, invoice.currency) }}</td><td>{{ billingStatus(invoice.status) }}</td><td><a v-if="invoiceUrl(invoice.hosted_invoice_url, invoice.provider || 'stripe')" :href="invoiceUrl(invoice.hosted_invoice_url, invoice.provider || 'stripe')" target="_blank" rel="noopener noreferrer">Apri fattura</a><span v-else>—</span></td></tr></tbody></table></div></section>
+                    </template>
+                </template>
+                <template v-if="page === 'security'">
+                    <div v-if="!securityLoaded" class="surface compact-empty">Caricamento delle impostazioni di sicurezza...</div>
+                    <template v-else>
+                        <section class="surface"><div class="section-heading"><div><h2>Indirizzo email</h2><p>{{ user.email }}</p></div><span :class="['status-tag', security.email_verified ? 'enabled' : 'disabled']">{{ security.email_verified ? 'Email verificata' : 'Email da verificare' }}</span></div><div v-if="!security.email_verified" class="security-body"><p>Conferma l'indirizzo per abilitare le nuove connessioni e le funzioni che richiedono un'email verificata.</p><button class="btn btn-outline-secondary" :disabled="busy" @click="resendVerification">Invia email di verifica</button><small class="d-block mt-3 text-secondary">La richiesta non conferma la consegna. L'email viene inviata dal servizio di notifiche configurato sul server.</small></div></section>
+                        <section class="surface"><div class="section-heading"><div><h2>Autenticazione a due fattori</h2><p>Un codice temporaneo dell'app di autenticazione protegge l'accesso dopo la password.</p></div><span :class="['status-tag', security.two_factor_enabled ? 'enabled' : 'disabled']">{{ security.two_factor_enabled ? 'Secondo fattore attivo' : 'Secondo fattore non attivo' }}</span></div>
+                            <div class="security-body">
+                                <template v-if="!security.two_factor_enabled && !enrollment"><p>Usa un'app di autenticazione compatibile con i codici temporanei. La chiave viene mostrata soltanto durante la configurazione.</p><p v-if="!security.email_verified" class="help-text">Conferma prima l'indirizzo email per attivare il secondo fattore.</p><form aria-label="Attivazione secondo fattore" @submit.prevent="beginEnrollment"><label class="field">Password attuale per attivare il secondo fattore<input v-model="factorPassword" class="form-control" type="password" required autocomplete="current-password"></label><button class="btn btn-primary" :disabled="busy || !security.email_verified">Configura secondo fattore</button></form></template>
+                                <form v-else-if="enrollment" aria-label="Conferma secondo fattore" @submit.prevent="confirmEnrollment"><p>Aggiungi nell'app un account con chiave manuale e codice temporaneo di 6 cifre. Mantieni questa chiave privata.</p><label class="field">Chiave manuale autenticatore<input :value="enrollment.secret" class="form-control security-code" readonly autocomplete="off" spellcheck="false" @focus="$event.target.select()"></label><button type="button" class="btn btn-outline-secondary mb-3" :disabled="busy" @click="copyEnrollmentKey">Copia chiave</button><p class="help-text">Configurazione valida fino al {{ time(enrollment.expires_at) }}. La chiave non viene inviata a servizi esterni per generare immagini.</p><label class="field">Codice app per confermare l'attivazione<input v-model="enrollmentCode" class="form-control security-code" type="text" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code" required></label><div class="d-flex gap-2 flex-wrap"><button class="btn btn-primary" :disabled="busy">Conferma attivazione</button><button type="button" class="btn btn-outline-secondary" :disabled="busy" @click="enrollment = null; enrollmentCode = ''">Annulla configurazione</button></div></form>
+                                <template v-else><p>Codici di recupero ancora disponibili: <strong>{{ security.recovery_codes_remaining }}</strong>. Ogni codice pu&ograve; essere usato una sola volta.</p><form aria-label="Gestione secondo fattore" @submit.prevent="manageTwoFactor($event.submitter?.value || 'regenerate')"><label class="field">Password attuale per gestire il secondo fattore<input v-model="factorPassword" class="form-control" type="password" required autocomplete="current-password"></label><label v-if="!useFactorRecovery" class="field">Codice app per gestire il secondo fattore<input v-model="factorCode" class="form-control security-code" required inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code"></label><label v-else class="field">Codice di recupero per gestire il secondo fattore<input v-model="factorRecovery" class="form-control security-code" required autocomplete="off" spellcheck="false" maxlength="100"></label><button class="btn-link-inline mb-3" type="button" :disabled="busy" @click="useFactorRecovery = !useFactorRecovery">{{ useFactorRecovery ? 'Usa il codice dell’app' : 'Usa un codice di recupero' }}</button><p class="help-text">Usa un codice appena generato: un codice gi&agrave; utilizzato non viene accettato. Rigenerare i codici di recupero invalida quelli precedenti.</p><div class="d-flex gap-2 flex-wrap"><button class="btn btn-outline-secondary" type="submit" value="regenerate" :disabled="busy">Rigenera codici di recupero</button><button class="btn btn-outline-danger" type="submit" value="disable" :disabled="busy">Disattiva secondo fattore</button></div></form></template>
+                                <div v-if="recoveryCodes.length" class="security-recovery" role="status"><h3>Salva i codici di recupero</h3><p>Questi codici sono mostrati una sola volta. Conservali in un luogo privato prima di lasciare questa pagina.</p><ul aria-label="Codici di recupero appena creati"><li v-for="code in recoveryCodes" :key="code"><code>{{ code }}</code></li></ul><button class="btn btn-outline-secondary btn-sm" type="button" @click="recoveryCodes = []">Ho salvato i codici</button></div>
+                            </div>
+                        </section>
+                        <section class="surface"><div class="section-heading"><div><h2>Cambia password</h2><p>La modifica mantiene questa sessione e richiede un nuovo accesso sugli altri dispositivi.</p></div></div><form class="security-body" aria-label="Cambio password" @submit.prevent="changePassword"><label class="field">Password attuale<input v-model="securityPassword.current_password" class="form-control" type="password" required autocomplete="current-password"></label><label class="field">Nuova password<input v-model="securityPassword.password" class="form-control" type="password" required minlength="12" autocomplete="new-password"></label><label class="field">Conferma nuova password<input v-model="securityPassword.password_confirmation" class="form-control" type="password" required minlength="12" autocomplete="new-password"></label><p class="help-text">Almeno 12 caratteri, con lettere e numeri. Il secondo fattore, se attivo, resta abilitato.</p><template v-if="security.two_factor_enabled"><label v-if="!passwordUsesRecovery" class="field">Codice app per cambio password<input v-model="securityPassword.code" class="form-control security-code" required inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code"></label><label v-else class="field">Codice di recupero per cambio password<input v-model="securityPassword.recovery_code" class="form-control security-code" required autocomplete="off" spellcheck="false" maxlength="100"></label><button type="button" class="btn-link-inline mb-3" :disabled="busy" @click="passwordUsesRecovery = !passwordUsesRecovery">{{ passwordUsesRecovery ? 'Usa il codice dell’app' : 'Usa un codice di recupero' }}</button></template><button class="btn btn-primary" :disabled="busy">Aggiorna password</button></form></section>
                     </template>
                 </template>
                 <template v-if="page === 'billing-plans' && user.is_admin">

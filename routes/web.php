@@ -1,10 +1,13 @@
 <?php
 
+use App\Http\Controllers\AccountSecurityController;
 use App\Http\Controllers\AuthController;
 use App\Http\Controllers\BillingController;
 use App\Http\Controllers\BillingPlanController;
 use App\Http\Controllers\BillingProviderController;
 use App\Http\Controllers\CTraderController;
+use App\Http\Controllers\EmailVerificationController;
+use App\Http\Controllers\PasswordController;
 use App\Http\Controllers\TerminalController;
 use App\Http\Controllers\TradingController;
 use Illuminate\Support\Facades\Route;
@@ -12,31 +15,44 @@ use Illuminate\Support\Facades\Route;
 Route::get('/', function () {
     return view('app');
 });
+Route::get('/email/verify/{id}/{hash}', [EmailVerificationController::class, 'verify'])->whereNumber('id')->where('hash', '[a-f0-9]{40}')
+    ->middleware(['signed:relative', 'throttle:verification-link'])->name('verification.verify');
 
 // Session authenticated JSON API, deliberately in web middleware for CSRF.
 Route::prefix('api/v1')->group(function () {
     Route::post('/register', [AuthController::class, 'register'])->middleware('throttle:registration');
     Route::post('/login', [AuthController::class, 'login'])->middleware('throttle:login');
-    Route::middleware(['auth', 'throttle:trading-api'])->group(function () {
+    Route::post('/forgot-password', [PasswordController::class, 'forgot'])->middleware('throttle:password-recovery')->block(10, 10);
+    Route::post('/reset-password', [PasswordController::class, 'reset'])->middleware('throttle:password-recovery')->block(10, 10);
+    Route::post('/two-factor/challenge', [AuthController::class, 'challenge'])->middleware('throttle:two-factor-challenge')->block(10, 10);
+    Route::delete('/two-factor/challenge', [AuthController::class, 'cancelChallenge'])->block(10, 10);
+    Route::middleware(['auth', 'session.current', 'throttle:trading-api'])->group(function () {
+        Route::get('/security', [AccountSecurityController::class, 'index']);
+        Route::post('/email/verification-notification', [EmailVerificationController::class, 'resend'])->middleware('throttle:verification-resend');
+        Route::patch('/security/password', [PasswordController::class, 'change'])->middleware('throttle:security-sensitive')->block(10, 10);
+        Route::post('/security/two-factor/setup', [AccountSecurityController::class, 'setup'])->middleware(['verified.setup', 'throttle:security-sensitive'])->block(10, 10);
+        Route::post('/security/two-factor/confirm', [AccountSecurityController::class, 'confirm'])->middleware(['verified.setup', 'throttle:security-sensitive'])->block(10, 10);
+        Route::delete('/security/two-factor', [AccountSecurityController::class, 'disable'])->middleware('throttle:security-sensitive')->block(10, 10);
+        Route::post('/security/two-factor/recovery-codes', [AccountSecurityController::class, 'recoveryCodes'])->middleware('throttle:security-sensitive')->block(10, 10);
         Route::get('/billing', [BillingController::class, 'index']);
-        Route::post('/billing/checkout', [BillingController::class, 'checkout'])->middleware('throttle:billing-checkout');
+        Route::post('/billing/checkout', [BillingController::class, 'checkout'])->middleware(['verified.setup', 'throttle:billing-checkout']);
         Route::post('/billing/portal', [BillingController::class, 'portal'])->middleware('throttle:billing-checkout');
         Route::post('/billing/subscription/cancel', [BillingController::class, 'cancel'])->middleware('throttle:billing-checkout');
         Route::get('/admin/billing-providers', [BillingProviderController::class, 'index']);
-        Route::patch('/admin/billing-providers/{code}', [BillingProviderController::class, 'update'])->whereIn('code', ['stripe', 'paypal', 'bancasella']);
+        Route::patch('/admin/billing-providers/{code}', [BillingProviderController::class, 'update'])->whereIn('code', ['stripe', 'paypal', 'bancasella'])->middleware('verified.setup');
         Route::get('/admin/billing-plans', [BillingPlanController::class, 'index']);
-        Route::post('/admin/billing-plans', [BillingPlanController::class, 'store']);
-        Route::patch('/admin/billing-plans/{id}', [BillingPlanController::class, 'update'])->whereNumber('id');
+        Route::post('/admin/billing-plans', [BillingPlanController::class, 'store'])->middleware('verified.setup');
+        Route::patch('/admin/billing-plans/{id}', [BillingPlanController::class, 'update'])->whereNumber('id')->middleware('verified.setup');
         Route::get('/terminals', [TerminalController::class, 'index']);
-        Route::post('/terminals', [TerminalController::class, 'store']);
-        Route::post('/terminals/{id}/rotate', [TerminalController::class, 'rotate'])->whereNumber('id');
+        Route::post('/terminals', [TerminalController::class, 'store'])->middleware('verified.setup');
+        Route::post('/terminals/{id}/rotate', [TerminalController::class, 'rotate'])->whereNumber('id')->middleware('verified.setup');
         Route::delete('/terminals/{id}', [TerminalController::class, 'destroy'])->whereNumber('id');
         Route::post('/terminal-commands/{id}/retry', [TerminalController::class, 'retry'])->whereNumber('id');
         Route::get('/terminals/download/{platform}', [TerminalController::class, 'download'])->whereIn('platform', ['mt4', 'mt5', 'common']);
         Route::get('/ctrader/status', [CTraderController::class, 'status'])->name('ctrader.status');
-        Route::get('/ctrader/connect', [CTraderController::class, 'redirect'])->name('ctrader.connect');
+        Route::get('/ctrader/connect', [CTraderController::class, 'redirect'])->middleware('verified.setup')->name('ctrader.connect');
         Route::get('/ctrader/callback', [CTraderController::class, 'callback'])->name('ctrader.callback');
-        Route::post('/ctrader/sync', [CTraderController::class, 'sync'])->middleware('throttle:ctrader-sync');
+        Route::post('/ctrader/sync', [CTraderController::class, 'sync'])->middleware(['verified.setup', 'throttle:ctrader-sync']);
         Route::delete('/ctrader/connection', [CTraderController::class, 'disconnect']);
         Route::post('/ctrader/commands/{id}/retry', [CTraderController::class, 'retry'])->whereNumber('id');
         Route::post('/logout', [AuthController::class, 'logout']);

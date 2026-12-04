@@ -28,6 +28,10 @@ services:
     <<: *app
     command: ["php", "artisan", "queue:work", "database", "--queue=copy", "--sleep=1", "--timeout=20", "--tries=30", "--max-time=3600"]
     stop_grace_period: 30s
+  notification-worker:
+    <<: *app
+    command: ["php", "artisan", "queue:work", "database", "--queue=notifications", "--sleep=1", "--timeout=20", "--tries=5", "--max-time=3600"]
+    stop_grace_period: 30s
   ctrader-worker:
     <<: *app
     profiles: ["ctrader"]

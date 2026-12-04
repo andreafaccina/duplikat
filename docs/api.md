@@ -5,7 +5,18 @@ Base URL `/api/v1`. JSON same-origin con cookie di sessione Laravel. Non è un'A
 | Metodo | Endpoint | Input / risultato |
 |---|---|---|
 | POST | `/register` | name, email, password, password_confirmation; 201, user + csrf_token |
-| POST | `/login` | email, password; 200, user + csrf_token |
+| POST | `/login` | email, password; 200 user + csrf_token oppure 202 two_factor_required + csrf_token senza sessione autenticata |
+| POST | `/two-factor/challenge` | code oppure recovery_code; completa il login pendente, 200 user + csrf_token |
+| DELETE | `/two-factor/challenge` | Annulla il login pendente, 200 nuovo csrf_token |
+| POST | `/forgot-password` | email; risposta 202 generica per indirizzo noto o sconosciuto |
+| POST | `/reset-password` | email, token, password, password_confirmation; 200, non autentica e conserva MFA |
+| GET | `/security` | Email verificata, MFA attiva e numero di codici di recupero rimasti |
+| PATCH | `/security/password` | current_password, password/confirmation; richiede code o recovery_code se MFA attiva |
+| POST | `/security/two-factor/setup` | Email verificata e current_password; restituisce chiave e URI manuali per enrollment temporaneo |
+| POST | `/security/two-factor/confirm` | Email verificata e code; attiva MFA e restituisce dieci recovery_codes una sola volta |
+| DELETE | `/security/two-factor` | current_password e code oppure recovery_code; disattiva MFA |
+| POST | `/security/two-factor/recovery-codes` | current_password e code oppure recovery_code; sostituisce i codici precedenti |
+| POST | `/email/verification-notification` | Accoda una nuova verifica per l'utente autenticato; 202 |
 | POST | `/logout` | 204, sessione invalidata |
 | GET | `/overview` | user, accounts, rules, open positions, stats; liste limitate a 100 |
 | GET | `/accounts?cursor=...` | Paginazione cursor, 50 per pagina |
@@ -38,6 +49,12 @@ Base URL `/api/v1`. JSON same-origin con cookie di sessione Laravel. Non è un'A
 | PATCH | `/admin/billing-plans/{id}` | Modifica del catalogo per nuovi acquisti; snapshot paid esistenti invariati |
 | GET | `/admin/billing-providers` | Stato attivo/configurato e capacità dei tre provider; richiede is_admin |
 | PATCH | `/admin/billing-providers/{code}` | enabled boolean per stripe/paypal/bancasella; audit e nessuna credenziale nel payload |
+
+La verifica email usa `GET /email/verify/{id}/{hash}?expires=...&signature=...`, fuori dal prefisso API, con firma relativa Laravel e scadenza di un'ora. Il destinatario deve accedere con lo stesso account; il browser anonimo viene rinviato alla SPA conservando il link soltanto in memoria. I link email usano APP_URL configurato, non l'Host ricevuto. Un parametro `email_verified=1` non concede diritti nel frontend.
+
+Le sessioni web memorizzano una versione di autenticazione verificata a ogni richiesta protetta. Password reset e modifiche MFA invalidano le altre sessioni; una risposta 401 per sessione revocata include un nuovo csrf_token. Il client deve aggiornarlo anche sulle risposte di errore. L'accesso a terminali/worker e i webhook restano separati dalle sessioni browser. L'email non verificata blocca attivazione MFA, nuovi collegamenti, rotazioni dei token, autorizzazione/import cTrader, checkout e modifiche amministrative, senza bloccare lettura, pausa, revoca o disdetta.
+
+Limiti sicurezza: login 10/min IP e 5/min email normalizzata, recupero password 10/min IP e 5/min email; challenge MFA 15/min IP e 5/min utente pendente con massimo cinque fallimenti per challenge. Modifiche sicurezza 10/min IP e 5/min utente, reinvio verifica 30/ora IP e 6/ora utente. Challenge e mutazioni sicurezza serializzano le richieste della stessa sessione. Consumo dei codici e mutazioni delle credenziali avvengono sotto lock del proprietario; il login verifica la password prima del lock e ricontrolla hash e versione sessioni al suo interno.
 
 Il webhook `POST /api/billing/stripe/webhook` è nel gruppo API separato dalla CSRF browser e richiede firma Stripe valida sul corpo originale. Non usa la sessione dell'utente. Dedupe tramite event ID/hash e sincronizzazione protetta da versione impediscono riattivazioni da notifiche vecchie. Le rotte checkout e portal restano protette da sessione, CSRF e limite 10 richieste/minuto per utente. Nessun campo client determina prezzo, customer provider o privilegi amministrativi. Il successo del browser non è una conferma di pagamento.
 

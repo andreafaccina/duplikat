@@ -6,10 +6,11 @@ export async function api(path, method = 'GET', body) {
     });
     if (response.status === 204) return null;
     const data = await response.json();
-    if (response.ok && data.csrf_token) document.querySelector('meta[name="csrf-token"]').content = data.csrf_token;
+    if (data.csrf_token) document.querySelector('meta[name="csrf-token"]').content = data.csrf_token;
     if (!response.ok) {
         const error = new Error(response.status === 419 ? 'Sessione scaduta. Ricarica la pagina per accedere.' : Object.values(data.errors || {}).flat().join(' ') || data.message || 'Richiesta non riuscita.');
         error.status = response.status;
+        error.code = data.code;
         throw error;
     }
     return data;

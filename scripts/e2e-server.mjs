@@ -6,7 +6,7 @@ const php = process.env.PHP_BINARY || 'php';
 const directory = mkdtempSync(join(tmpdir(), 'duplikat-e2e-'));
 const database = join(directory, 'paper.sqlite');
 writeFileSync(database, '');
-const env = { ...process.env, APP_ENV: 'testing', APP_DEBUG: 'true', DB_CONNECTION: 'sqlite', DB_DATABASE: database, DB_URL: '', SESSION_DRIVER: 'database', CACHE_STORE: 'database', QUEUE_CONNECTION: 'database', APP_URL: 'http://127.0.0.1:8011' };
+const env = { ...process.env, APP_ENV: 'testing', APP_DEBUG: 'true', DB_CONNECTION: 'sqlite', DB_DATABASE: database, DB_URL: '', SESSION_DRIVER: 'database', CACHE_STORE: 'database', QUEUE_CONNECTION: 'database', MAIL_MAILER: 'array', APP_URL: 'http://127.0.0.1:8011' };
 const migration = spawnSync(php, ['artisan', 'migrate', '--force'], { env, stdio: 'inherit' });
 if (migration.status !== 0) { rmSync(directory, { recursive: true, force: true }); process.exit(1); }
 const worker = spawn(php, ['artisan', 'queue:work', 'database', '--queue=copy', '--sleep=1', '--timeout=20'], { env, stdio: 'inherit' });

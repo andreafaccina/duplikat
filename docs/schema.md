@@ -18,7 +18,7 @@ erDiagram
 
 | Tabella | Campi essenziali | Vincoli / indici |
 |---|---|---|
-| users | name, email, password hash, copy_paused | email unique |
+| users | name, email, password hash, email_verified_at, auth_version, secret/pending secret MFA cifrati, contatore TOTP, recovery hash e nonce/scadenza enrollment, copy_paused | email unique; campi MFA/versione nascosti e non mass-assignable |
 | trading_accounts | user_id, platform, broker, login, name, mode=paper, currency=EUR, status, min/step/limits micros | identità unique user/platform/broker/login; user/id |
 | copy_rules | user_id, master_account_id, follower_account_id, multiplier_bps, symbols JSON, enabled | follower unique; user/master |
 | trade_events | user_id, master_account_id, event_id UUID, payload_hash, position_ref, kind, symbol, side, volume_micros | user/event_id unique; master/position_ref/kind unique |
@@ -26,6 +26,7 @@ erDiagram
 | paper_positions | user_id, copy_rule_id, follower_account_id, position_ref, symbol, side, volume_micros, status | rule/position unique; follower/status |
 | audit_entries | user_id, action, context JSON, created_at | user/id |
 | jobs, failed_jobs | standard Laravel database queue | queue e failed UUID |
+| password_reset_tokens | email, token hash, created_at | un token attivo per email, scadenza e consumo monouso del broker |
 | sessions, cache | standard Laravel session e rate limiter/cache | tabelle infrastrutturali |
 | ctrader_connections | user_id, access/refresh token cifrati, expires_at, status, last_error, heartbeat, lease | un collegamento per user; token e lease_owner nascosti dall'API |
 | ctrader_symbols | trading_account_id, broker_symbol_id, name, lot_size, min/max/step volume, details_at | account/symbol ID e account/name unique |

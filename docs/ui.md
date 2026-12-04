@@ -6,7 +6,8 @@ Duplikat riprende il modello mentale account → master/follower → impostazion
 
 | Vista | Funzioni |
 |---|---|
-| Login / registrazione | Sessione, validazione, aggiornamento CSRF dopo autenticazione |
+| Login / registrazione | Sessione, challenge MFA con app/recovery code, password dimenticata e reset, CSRF aggiornato |
+| Sicurezza account | Verifica email, cambio password, setup manuale MFA, codici monouso, rigenerazione e disattivazione |
 | Cockpit | Metriche persistite, rete master/follower, sospensione aperture, apertura/chiusura paper |
 | Conti | Creazione, sospensione, limiti volume e esposizione |
 | Impostazioni copia | Master/follower, moltiplicatore fisso, filtro simboli, toggle regola |

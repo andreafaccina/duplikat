@@ -8,14 +8,34 @@ Il cockpit riprende l'organizzazione funzionale di trade-copier.com: conti, mast
 
 **Motore paper eseguibile end-to-end. Connettori demo cTrader, MT4 e MT5 implementati, da collaudare operativamente sui broker. Gli EA MT4/MT5 sono stati compilati con i MetaEditor installati, senza aprire terminali o inviare ordini. Non è un copier live pronto al lancio commerciale.**
 
-- Registrazione/login con sessione, CSRF, password hash e rate limit.
+- Registrazione/login con sessione, CSRF, recupero password, verifica email e 2FA opzionale con app di autenticazione.
 - Conti paper con piattaforma prevista MT4, MT5, cTrader o generica.
 - Regole master/follower, moltiplicatore di volume, filtro simboli, limiti e sospensione.
 - Aperture e chiusure complete, fanout, queue transazionale, deduplicazione eventi, replay e tracciamento posizioni.
 - Ledger delle esecuzioni e audit delle configurazioni con isolamento per proprietario.
 - Migrazioni, Docker Compose Linux, CI SQLite/MySQL e test backend/browser.
 
-**Non implementato:** ambiente live di trading, copia degli ordini pendenti, netting, incrementi di volume sulla stessa posizione master, copia incrociata cTrader↔MetaTrader, mapping manuale di nomi simbolo differenti, rischio monetario, MFA, reset password e verifica email. Il form manuale crea conti paper; cTrader si importa tramite OAuth, MT4/MT5 si collegano dalla pagina terminali. Il piano Free viene ora applicato ai tre motori; i pagamenti Stripe richiedono configurazione e collaudo del merchant.
+**Non implementato:** ambiente live di trading, copia degli ordini pendenti, netting, incrementi di volume sulla stessa posizione master, copia incrociata cTrader↔MetaTrader, mapping manuale di nomi simbolo differenti e rischio monetario. Il form manuale crea conti paper; cTrader si importa tramite OAuth, MT4/MT5 si collegano dalla pagina terminali. Il piano Free viene applicato ai tre motori; i pagamenti richiedono configurazione e collaudo dei merchant.
+
+## Sicurezza account e invio email
+
+La pagina **Sicurezza account** consente di verificare l'email, cambiare password e attivare/disattivare la verifica a due fattori. L'app di autenticazione si configura inserendo una chiave manuale; non si inviano segreti a servizi QR esterni. La conferma richiede un codice valido prima dell'attivazione. I dieci codici di recupero vengono mostrati una sola volta e possono essere rigenerati; conservarli privatamente, perché il reset password non disattiva la 2FA.
+
+Il login con 2FA richiede prima password e poi codice app oppure un codice di recupero. Fino alla seconda verifica il browser non è autenticato e non accede al workspace. La challenge scade dopo cinque minuti; l'enrollment dopo dieci. I codici TOTP usano intervalli di 30 secondi e una tolleranza di un intervallo; un codice già consumato non è riutilizzabile, anche su richieste concorrenti. Per una seconda operazione immediata attendere il prossimo codice oppure usare un backup monouso. Le chiavi sono cifrate con APP_KEY e i codici di recupero sono memorizzati soltanto come hash.
+
+Il link di recupero password scade dopo 60 minuti ed è monouso. Il cambio password invalida anche link precedenti, challenge ed enrollment pendenti. Password reset e modifiche alla 2FA revocano le altre sessioni browser tramite una versione server; il cambio password autenticato mantiene la sessione corrente. I token nei link vengono rimossi dall'URL dalla UI, conservati solo in memoria e protetti da header no-referrer/no-store. Il link di verifica email richiede firma valida e accesso con il suo account destinatario.
+
+La conferma email è necessaria prima di attivare la 2FA, per nuovi collegamenti ai terminali, rotazione dei token, autorizzazione/import cTrader, nuovi checkout e modifiche amministrative ai piani/provider. Restano disponibili consultazione, pausa, revoca/disconnessione, chiusure/gestione delle posizioni e disdetta degli abbonamenti. I connettori già autorizzati usano credenziali proprie e continuano a funzionare anche se viene revocata una sessione del sito.
+
+Per consegnare le email configurare APP_URL con l'origine HTTPS pubblica corretta e un trasporto email con TLS in `MAIL_MAILER`, `MAIL_HOST`, `MAIL_PORT`, `MAIL_SCHEME`, `MAIL_USERNAME`, `MAIL_PASSWORD`, `MAIL_FROM_ADDRESS`. `MAIL_TIMEOUT` è 10 secondi per default. Il mailer `log` serve allo sviluppo locale: registra il contenuto e i link privati, senza consegna reale. In produzione configurare il trasporto effettivo e proteggere APP_KEY e backup.
+
+Avviare il worker email separato:
+
+```powershell
+php artisan queue:work database --queue=notifications --sleep=1 --timeout=20 --tries=5
+```
+
+Nel Compose Linux è predisposto `notification-worker`; il worker `copy` rimane dedicato alle copie. I job contenenti link di recupero/verifica sono cifrati e salvati nella stessa connessione database, committati con i relativi dati. Le notifiche non più valide vengono scartate prima dell'invio. I test usano mailer in memoria: la consegna SMTP e la configurazione DNS del dominio devono ancora essere collaudate. Nessuna email reale è stata inviata durante questo sviluppo.
 
 ## Piano gratuito, abbonamenti e amministrazione
 
@@ -49,7 +69,7 @@ Un checkout o rinnovo ambiguo senza identificativo canonico non viene liberato d
 
 L'area **Abbonamento** mostra piano effettivo, provider disponibili, coppie, aperture consumate/prenotate, prossima finestra UTC, copertura pagata e pagamenti/documenti disponibili. Il ritorno `?billing=success` non attiva alcun diritto: occorre la verifica del pagamento tramite il provider. Rinnovi non riusciti applicano il piano gratuito senza periodo di tolleranza aggiuntivo; la disdetta conserva i diritti fino alla scadenza pagata. I checkout usano riferimenti persistenti e URL controllati; la guardia condivisa impedisce doppi abbonamenti anche passando da un provider all'altro. I record dei pagamenti PayPal/Axerve non sostituiscono la fatturazione fiscale del merchant.
 
-**Collaudo pagamenti:** i test locali simulano le risposte provider e le notifiche; nessun cliente reale, checkout remoto, addebito o abbonamento è stato creato dall'agente. Prima di pubblicare completare acquisto, rinnovo e disdetta nei sandbox dei provider scelti, inclusi callback ritardati e perdita delle risposte. Restano da verificare le capacità effettive del merchant Axerve e la configurazione fiscale/fatture. Non sono implementati rimborsi automatici, cambio diretto fra piani paid, email transazionali o gestione fiscale applicativa.
+**Collaudo pagamenti:** i test locali simulano le risposte provider e le notifiche; nessun cliente reale, checkout remoto, addebito o abbonamento è stato creato dall'agente. Prima di pubblicare completare acquisto, rinnovo e disdetta nei sandbox dei provider scelti, inclusi callback ritardati e perdita delle risposte. Restano da verificare le capacità effettive del merchant Axerve e la configurazione fiscale/fatture. Non sono implementati rimborsi automatici, cambio diretto fra piani paid, notifiche email di fatturazione o gestione fiscale applicativa.
 
 ## Collegare MT4 e MT5 demo
 
@@ -147,7 +167,7 @@ Perimetro del motore:
 
 Con Docker Linux: impostare CTRADER_CONNECTION_ID in `.env`, poi `docker compose --profile ctrader up -d ctrader-worker`. La build Docker e i test MySQL vanno verificati in un ambiente Linux disponibile.
 
-**Stato del collaudo:** 203 test backend (1691 assert), 24 test browser e suite Go gateway/agent/integrazione superati; handshake TLS/WebSocket con l'endpoint demo ufficiale verificato senza autenticazione. L'utente deve ancora creare app e conti demo cTrader: non sono stati autenticati conti cTrader né inviati ordini a un broker. I test automatici verificano OAuth, cifratura, demo-only, isolamento utenti, lease, copia, perdita di risposte, fill parziali, rischio e UI tramite risposte controllate. L'integrazione Go usa vere connessioni HTTP/SSE con Laravel simulato: il follower riceve il comando senza un ulteriore upload proprio, poi conferma la ricevuta una sola volta. Il prossimo passo esterno è il collaudo con due demo reali e confronto degli esiti anche da cTrader. I test database locali usano SQLite; il collaudo MySQL resta da eseguire. Il race detector Go non è stato eseguito su questo Windows privo di toolchain CGO/GCC; è previsto nel job CI Linux, la cui esecuzione remota non è verificata.
+**Stato del collaudo:** 238 test backend (1987 assert), 32 test browser e suite Go gateway/agent/integrazione superati; handshake TLS/WebSocket con l'endpoint demo ufficiale verificato senza autenticazione. L'utente deve ancora creare app e conti demo cTrader: non sono stati autenticati conti cTrader né inviati ordini a un broker. I test automatici verificano OAuth, cifratura, demo-only, isolamento utenti, lease, copia, perdita di risposte, fill parziali, rischio e UI tramite risposte controllate. L'integrazione Go usa vere connessioni HTTP/SSE con Laravel simulato: il follower riceve il comando senza un ulteriore upload proprio, poi conferma la ricevuta una sola volta. Il prossimo passo esterno è il collaudo con due demo reali e confronto degli esiti anche da cTrader. I test database locali usano SQLite; il collaudo MySQL resta da eseguire. Il race detector Go non è stato eseguito su questo Windows privo di toolchain CGO/GCC; è previsto nel job CI Linux, la cui esecuzione remota non è verificata.
 
 ## Analisi e architettura
 
