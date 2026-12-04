@@ -11,3 +11,6 @@ Artisan::command('inspire', function () {
 
 Schedule::command('billing:renew-axerve --limit=100')->everyMinute()->withoutOverlapping(30)
     ->when(fn (): bool => app(AxerveClient::class)->configured());
+
+Schedule::command('alerts:scan --limit=100')->everyMinute()->withoutOverlapping(10)->onOneServer()
+    ->when(fn (): bool => (bool) config('alerts.enabled'));

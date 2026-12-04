@@ -1,6 +1,7 @@
 <?php
 
 use App\Http\Controllers\AccountSecurityController;
+use App\Http\Controllers\AlertPreferenceController;
 use App\Http\Controllers\AuthController;
 use App\Http\Controllers\BillingController;
 use App\Http\Controllers\BillingPlanController;
@@ -8,6 +9,7 @@ use App\Http\Controllers\BillingProviderController;
 use App\Http\Controllers\CTraderController;
 use App\Http\Controllers\EmailVerificationController;
 use App\Http\Controllers\MonitoringController;
+use App\Http\Controllers\OperationalAlertController;
 use App\Http\Controllers\PasswordController;
 use App\Http\Controllers\TerminalController;
 use App\Http\Controllers\TradingController;
@@ -59,6 +61,10 @@ Route::prefix('api/v1')->group(function () {
         Route::post('/logout', [AuthController::class, 'logout']);
         Route::get('/overview', [TradingController::class, 'overview']);
         Route::get('/monitoring', [MonitoringController::class, 'index']);
+        Route::get('/alerts', [OperationalAlertController::class, 'index']);
+        Route::patch('/alerts/{id}/read', [OperationalAlertController::class, 'read'])->whereNumber('id');
+        Route::get('/alert-preferences', [AlertPreferenceController::class, 'index']);
+        Route::patch('/alert-preferences', [AlertPreferenceController::class, 'update']);
         Route::get('/accounts', [TradingController::class, 'accounts']);
         Route::post('/accounts', [TradingController::class, 'createAccount']);
         Route::patch('/accounts/{id}', [TradingController::class, 'updateAccount'])->whereNumber('id');

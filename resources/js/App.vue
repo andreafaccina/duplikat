@@ -9,6 +9,10 @@ const ctraderLoaded = ref(false);
 const terminals = ref({ configured: true, links: [], copies: [], commands: [] });
 const terminalsLoaded = ref(false), terminalToken = ref('');
 const monitoring = ref(null), monitoringFailed = ref(false);
+const operationalAlerts = ref([]), nextAlertCursor = ref(null), unreadAlertCount = ref(0), alertsLoaded = ref(false), alertsFailed = ref(false);
+const alertNotice = ref(''), alertActionError = ref(''), alertPreferences = ref(null), alertPreferencesFailed = ref(false), alertPreferencesNotice = ref(''), alertPreferencesError = ref('');
+const alertPreferenceDraft = reactive({ email_enabled: false, email_min_severity: 'critical' });
+let alertSessionVersion = 0;
 const billing = ref({ configured: false, stripe_mode: 'test', plans: [], entitlement: null, subscription: null, invoices: [] });
 const billingLoaded = ref(false), billingPlans = ref([]), billingPlansLoaded = ref(false);
 const billingProviders = ref([]), billingProvidersLoaded = ref(false), billingProvider = ref('stripe'), cancelSubscriptionConfirmation = ref(false);
@@ -23,7 +27,7 @@ const securityLinks = (() => {
     const url = new URL(window.location.href), params = url.searchParams;
     const rawToken = params.get('reset_token'), rawVerification = params.get('verify_email');
     const resetToken = rawToken && /^[a-f0-9]{64}$/i.test(rawToken) ? rawToken : '';
-    const resetEmail = params.get('email') || '', verificationReturn = params.has('email_verified');
+    const resetEmail = params.get('email') || '', verificationReturn = params.has('email_verified'), alertsReturn = params.get('alerts') === '1';
     let verification = '', invalidVerification = false;
     if (rawVerification) {
         try {
@@ -32,15 +36,16 @@ const securityLinks = (() => {
             verification = target.pathname + target.search;
         } catch { invalidVerification = true; }
     }
-    if (params.has('reset_token') || params.has('verify_email') || params.has('email_verified')) {
-        ['reset_token', 'verify_email', 'email_verified'].forEach(key => params.delete(key));
+    if (params.has('reset_token') || params.has('verify_email') || params.has('email_verified') || params.has('alerts')) {
+        ['reset_token', 'verify_email', 'email_verified', 'alerts'].forEach(key => params.delete(key));
         if (rawToken) params.delete('email');
         window.history.replaceState({}, '', url.pathname + (params.size ? `?${params}` : '') + url.hash);
     }
-    return { resetToken, resetEmail, verification, verificationReturn, invalidReset: !!rawToken && !resetToken, invalidVerification };
+    return { resetToken, resetEmail, verification, verificationReturn, alertsReturn, invalidReset: !!rawToken && !resetToken, invalidVerification };
 })();
 const authMode = ref(securityLinks.resetToken ? 'reset' : securityLinks.invalidReset ? 'forgot' : 'login');
 const verificationLink = ref(securityLinks.verification), authNotice = ref('');
+const alertsLinkPending = ref(securityLinks.alertsReturn);
 const recoveryLogin = ref(false), challenge = reactive({ code: '', recovery_code: '' });
 const reset = reactive({ email: securityLinks.resetEmail, token: securityLinks.resetToken, password: '', password_confirmation: '' });
 securityLinks.resetToken = ''; securityLinks.resetEmail = ''; securityLinks.verification = '';
@@ -152,6 +157,7 @@ const monitoringTone = status => ['online', 'healthy'].includes(status) ? 'enabl
 const monitoringIssueLabel = code => monitoringIssues[code] || 'Verifica richiesta sul collegamento';
 const monitoringDestination = source => ['terminals', 'ctrader'].includes(source) ? source : 'activity';
 const monitoringIssueConnection = issue => issue.entity_id ? monitoring.value?.connections.find(connection => connection.key === `${issue.source === 'terminals' ? 'terminal' : 'ctrader'}:${issue.entity_id}`)?.name : null;
+const canEnableAlertEmail = computed(() => !!alertPreferences.value?.email_available && !!user.value?.email_verified_at);
 let timer, pendingEvent, lastFocus;
 const drawer = ref(null);
 watch(panel, async (value, previous) => {
@@ -169,6 +175,14 @@ watch(user, value => { if (!value) { terminalToken.value = ''; panel.value = nul
 watch(page, (value, previous) => { if (previous === 'security' && value !== 'security') clearAccountSecrets(); });
 watch(user, value => { if (!value) { clearAccountSecrets(); securityLoaded.value = false; auth.password = ''; auth.password_confirmation = ''; } });
 watch(user, value => { if (!value) { monitoring.value = null; monitoringFailed.value = false; } });
+watch(() => user.value?.id, (value, previous) => {
+    if (value !== previous) {
+        alertSessionVersion++;
+        operationalAlerts.value = []; nextAlertCursor.value = null; unreadAlertCount.value = 0; alertsLoaded.value = false; alertsFailed.value = false;
+        alertNotice.value = ''; alertActionError.value = ''; alertPreferences.value = null; alertPreferencesFailed.value = false; alertPreferencesNotice.value = ''; alertPreferencesError.value = '';
+        Object.assign(alertPreferenceDraft, { email_enabled: false, email_min_severity: 'critical' });
+    }
+});
 watch(recoveryLogin, () => { challenge.code = ''; challenge.recovery_code = ''; });
 watch(useFactorRecovery, () => { factorCode.value = ''; factorRecovery.value = ''; });
 watch(passwordUsesRecovery, () => { securityPassword.code = ''; securityPassword.recovery_code = ''; });
@@ -180,6 +194,68 @@ async function loadMonitoring() {
         const snapshot = await api('/monitoring');
         if (user.value?.id === ownerId) { monitoring.value = snapshot; monitoringFailed.value = false; }
     } catch (failure) { monitoringFailed.value = true; throw failure; }
+}
+async function loadOperationalAlerts(append = false) {
+    const version = alertSessionVersion;
+    try {
+        const result = await api(`/alerts${append && nextAlertCursor.value ? `?cursor=${encodeURIComponent(nextAlertCursor.value)}` : ''}`);
+        if (version !== alertSessionVersion || !user.value) return;
+        operationalAlerts.value = append ? [...new Map([...operationalAlerts.value, ...result.data].map(item => [item.id, item])).values()] : result.data;
+        nextAlertCursor.value = result.next_cursor; unreadAlertCount.value = result.unread_count; alertsLoaded.value = true; alertsFailed.value = false;
+    } catch (failure) { if (version === alertSessionVersion) alertsFailed.value = true; throw failure; }
+}
+async function loadAlertPreferences() {
+    const version = alertSessionVersion;
+    try {
+        const result = await api('/alert-preferences');
+        if (version !== alertSessionVersion || !user.value) return;
+        alertPreferences.value = result; Object.assign(alertPreferenceDraft, { email_enabled: result.email_enabled, email_min_severity: result.email_min_severity }); alertPreferencesFailed.value = false;
+    } catch (failure) { if (version === alertSessionVersion) alertPreferencesFailed.value = true; throw failure; }
+}
+async function refreshAlertPanels() {
+    const results = await Promise.allSettled([loadOperationalAlerts(), loadAlertPreferences()]);
+    const unauthorized = results.find(result => result.status === 'rejected' && result.reason.status === 401);
+    if (unauthorized) throw unauthorized.reason;
+}
+async function refreshMonitoringPage() {
+    const results = await Promise.allSettled([loadMonitoring(), refreshAlertPanels()]);
+    const failure = results.find(result => result.status === 'rejected' && result.reason.status === 401) || (results[0].status === 'rejected' ? results[0] : null);
+    if (failure) throw failure.reason;
+}
+async function followAlertsLink() {
+    if (!alertsLinkPending.value || !user.value) return;
+    alertsLinkPending.value = false; page.value = 'monitoring'; await refreshMonitoringPage();
+}
+async function markOperationalAlertRead(alert) {
+    await run(async () => {
+        const version = alertSessionVersion;
+        alertNotice.value = ''; alertActionError.value = '';
+        try {
+            const result = await api(`/alerts/${alert.id}/read`, 'PATCH', { generation: alert.generation });
+            if (version !== alertSessionVersion || !user.value) return;
+            operationalAlerts.value = operationalAlerts.value.map(item => item.id === result.alert.id ? result.alert : item); unreadAlertCount.value = result.unread_count;
+            alertNotice.value = 'Notifica segnata come letta. Lo stato della segnalazione non cambia.';
+        } catch (failure) {
+            if (version !== alertSessionVersion) return;
+            if (failure.status === 401) throw failure;
+            if (failure.status === 409) {
+                alertNotice.value = 'La segnalazione è cambiata. Controlla la nuova notifica prima di segnarla come letta.';
+                try { await loadOperationalAlerts(); } catch (refreshFailure) { if (refreshFailure.status === 401) throw refreshFailure; }
+            } else alertActionError.value = failure.message;
+        }
+    });
+}
+async function saveAlertPreferences() {
+    await run(async () => {
+        const version = alertSessionVersion;
+        alertPreferencesNotice.value = ''; alertPreferencesError.value = '';
+        try {
+            const result = await api('/alert-preferences', 'PATCH', { email_enabled: alertPreferenceDraft.email_enabled, email_min_severity: alertPreferenceDraft.email_min_severity });
+            if (version !== alertSessionVersion || !user.value) return;
+            alertPreferences.value = result; Object.assign(alertPreferenceDraft, { email_enabled: result.email_enabled, email_min_severity: result.email_min_severity });
+            alertPreferencesNotice.value = result.email_enabled ? 'Preferenza email salvata per le nuove segnalazioni.' : 'Invio delle email operative disattivato.';
+        } catch (failure) { if (version === alertSessionVersion) { if (failure.status === 401) throw failure; alertPreferencesError.value = failure.message; } }
+    });
 }
 function clearAccountSecrets() {
     enrollment.value = null; recoveryCodes.value = []; enrollmentCode.value = '';
@@ -202,7 +278,7 @@ async function verifyPendingEmail() {
 }
 async function completeSignIn() {
     authMode.value = 'login'; recoveryLogin.value = false; challenge.code = ''; challenge.recovery_code = '';
-    await refresh(); await loadActivity(); await verifyPendingEmail();
+    await refresh(); await loadActivity(); await verifyPendingEmail(); await followAlertsLink();
 }
 async function submitChallenge() {
     await run(async () => {
@@ -406,7 +482,7 @@ async function run(fn, message = '') {
     catch (e) { error.value = e.message; if (e.status === 401) user.value = null; }
     finally { busy.value = false; }
 }
-async function navigate(key) { if (key === 'monitoring' && busy.value) return; if (key === 'billing-plans' && !user.value?.is_admin) return; page.value = key; await run(async () => { if (key === 'activity') await loadActivity(); if (key === 'audit') await loadAudit(); if (key === 'ctrader') await loadCtrader(); if (key === 'terminals') await loadTerminals(); if (key === 'billing') await loadBilling(); if (key === 'billing-plans') await loadBillingPlans(); if (key === 'security') await loadSecurity(); if (key === 'monitoring') await loadMonitoring(); }); }
+async function navigate(key) { if (key === 'monitoring' && busy.value) return; if (key === 'billing-plans' && !user.value?.is_admin) return; page.value = key; await run(async () => { if (key === 'activity') await loadActivity(); if (key === 'audit') await loadAudit(); if (key === 'ctrader') await loadCtrader(); if (key === 'terminals') await loadTerminals(); if (key === 'billing') await loadBilling(); if (key === 'billing-plans') await loadBillingPlans(); if (key === 'security') await loadSecurity(); if (key === 'monitoring') await refreshMonitoringPage(); }); }
 async function signIn() {
     await run(async () => {
         let result;
@@ -416,7 +492,7 @@ async function signIn() {
         await completeSignIn();
     });
 }
-async function logout() { await run(async () => { clearAccountSecrets(); verificationLink.value = ''; reset.token = ''; await api('/logout', 'POST'); window.location.reload(); }); }
+async function logout() { await run(async () => { clearAccountSecrets(); alertsLinkPending.value = false; verificationLink.value = ''; reset.token = ''; await api('/logout', 'POST'); window.location.reload(); }); }
 function showPanel(type, item = null) {
     panel.value = type; editId.value = item?.id || null; error.value = ''; success.value = '';
     if (type === 'account') Object.assign(account, { name: item?.name || '', platform: item?.platform || 'mt5', broker: item?.broker || '', login: item?.login || '', mode: item?.mode || 'paper', maxOrder: (item?.max_order_micros ?? 1000000) / 1000000, maxExposure: (item?.max_exposure_micros ?? 5000000) / 1000000 });
@@ -485,6 +561,7 @@ onMounted(async () => {
         if (billingReturn === 'cancelled') success.value = 'Checkout interrotto. Verifica qui il tuo piano attuale.';
         window.history.replaceState({}, '', window.location.pathname);
     }
+    if (alertsLinkPending.value && user.value) await run(() => followAlertsLink());
     window.addEventListener('keydown', onKey);
     timer = setInterval(async () => { if (!user.value || busy.value || document.hidden || panel.value) return; try { await refresh(); if (page.value === 'ctrader') await loadCtrader(); if (page.value === 'terminals') await loadTerminals(); if (page.value === 'billing') await loadBilling(); } catch (e) { if (e.status === 401) user.value = null; } }, 7000);
 });
@@ -627,7 +704,7 @@ onUnmounted(() => { clearAccountSecrets(); reset.token = ''; verificationLink.va
                 </template>
                 <template v-if="page === 'monitoring'">
                     <section class="surface monitoring-overview" aria-label="Stato del monitoraggio">
-                        <div class="section-heading"><div><h2>Stato operativo</h2><p v-if="monitoring">Dati aggiornati al <time :datetime="monitoring.generated_at">{{ time(monitoring.generated_at) }}</time>. Aggiornamento manuale.</p><p v-else>Controlla i collegamenti e le operazioni del tuo workspace.</p></div><button class="btn btn-outline-secondary btn-sm" :disabled="busy" @click="run(() => loadMonitoring())">Aggiorna monitoraggio</button></div>
+                        <div class="section-heading"><div><h2>Stato operativo</h2><p v-if="monitoring">Dati aggiornati al <time :datetime="monitoring.generated_at">{{ time(monitoring.generated_at) }}</time>. Aggiornamento manuale.</p><p v-else>Controlla i collegamenti e le operazioni del tuo workspace.</p></div><button class="btn btn-outline-secondary btn-sm" :disabled="busy" @click="run(() => refreshMonitoringPage())">Aggiorna monitoraggio</button></div>
                         <div v-if="monitoringFailed && monitoring" class="alert alert-warning monitoring-stale" role="status">Aggiornamento non riuscito. Stai visualizzando i dati precedenti: lo stato attuale dei collegamenti non è confermato.</div>
                         <div v-if="!monitoring" class="compact-empty">{{ monitoringFailed ? 'Monitoraggio non disponibile. Riprova con il pulsante Aggiorna monitoraggio.' : 'Caricamento dello stato operativo...' }}</div>
                         <template v-else>
@@ -646,6 +723,32 @@ onUnmounted(() => { clearAccountSecrets(); reset.token = ''; verificationLink.va
                         <section class="surface"><div class="section-heading"><div><h2>Connessioni</h2><p>Online richiede un heartbeat recente e una sessione attiva. I collegamenti revocati restano visibili.</p></div></div><div v-if="!monitoring.connections.length" class="compact-empty">Nessun collegamento demo configurato. Puoi collegare cTrader oppure un terminale MT4 / MT5 dalle rispettive sezioni.</div><div v-else class="table-responsive"><table class="table" aria-label="Stato connessioni"><thead><tr><th>Collegamento</th><th>Piattaforma</th><th>Stato rilevato</th><th>Ultimo heartbeat</th><th>Verifiche richieste</th></tr></thead><tbody><tr v-for="connection in monitoring.connections" :key="connection.key"><td class="monitoring-connection-name">{{ connection.name }}</td><td>{{ connection.kind === 'ctrader' ? 'cTrader' : connection.kind.toUpperCase() }}</td><td><span :class="['status-tag', monitoringTone(connection.status)]">{{ monitoringConnectionStatus[connection.status] || 'Da verificare' }}</span></td><td>{{ connection.last_seen_at ? time(connection.last_seen_at) : 'Non ancora ricevuto' }}</td><td><span v-if="!connection.issues.length" class="text-secondary">Nessuna</span><ul v-else class="monitoring-connection-issues"><li v-for="code in connection.issues" :key="code">{{ monitoringIssueLabel(code) }}</li></ul></td></tr></tbody></table></div></section>
                         <section class="surface"><div class="section-heading"><div><h2>Tempi misurati MT4 / MT5</h2><p>Fino a {{ monitoring.latency.sample_limit }} comandi confermati nelle ultime {{ monitoring.latency.window_hours }} ore. Campione disponibile: {{ monitoring.latency.samples }} comandi.</p></div></div><div class="table-responsive"><table class="table" aria-label="Tempi di consegna MetaTrader"><thead><tr><th>Misura</th><th>Campioni validi</th><th>Mediana (p50)</th><th>p95</th><th>Massimo</th></tr></thead><tbody><tr v-for="row in monitoringLatencyRows" :key="row.key"><td><strong>{{ row.name }}</strong><small class="d-block text-secondary">{{ row.description }}</small></td><td>{{ row.values?.samples ?? 0 }}</td><td>{{ row.values?.p50_ms == null ? 'Dati insufficienti' : milliseconds(row.values.p50_ms) }}</td><td>{{ row.values?.p95_ms == null ? 'Dati insufficienti' : milliseconds(row.values.p95_ms) }}</td><td>{{ row.values?.max_ms == null ? 'Dati insufficienti' : milliseconds(row.values.max_ms) }}</td></tr></tbody></table></div><div class="feature-note">Il p95 indica il tempo entro cui rientra almeno il 95% dei campioni validi di questa misura. Sono misure registrate dal server: non rappresentano il solo tempo di esecuzione del broker. Per cTrader queste metriche non sono ancora disponibili.</div></section>
                     </template>
+                    <section class="surface alert-center" aria-label="Centro notifiche">
+                        <div class="section-heading"><div><h2>Centro notifiche</h2><p v-if="alertsLoaded">{{ unreadAlertCount }} {{ unreadAlertCount === 1 ? 'notifica da leggere' : 'notifiche da leggere' }}. Gli avvisi vengono creati per anomalie persistenti.</p><p v-else>Gli avvisi restano disponibili anche dopo il rientro della segnalazione.</p></div><button class="btn btn-outline-secondary btn-sm" :disabled="busy" @click="run(() => refreshAlertPanels())">Aggiorna notifiche</button></div>
+                        <div v-if="alertsFailed" class="alert alert-warning alert-center-notice" role="status">{{ alertsLoaded ? 'Aggiornamento delle notifiche non riuscito. Stai visualizzando l’elenco precedente.' : 'Notifiche non disponibili. Usa Aggiorna notifiche per riprovare.' }}</div>
+                        <div v-if="alertActionError" class="alert alert-danger alert-center-notice" role="status">{{ alertActionError }}</div><div v-if="alertNotice" class="alert alert-info alert-center-notice" role="status">{{ alertNotice }}</div>
+                        <div v-if="!alertsLoaded && !alertsFailed" class="compact-empty">Caricamento delle notifiche...</div><div v-else-if="alertsLoaded && !operationalAlerts.length" class="compact-empty">Nessuna notifica registrata. Le segnalazioni correnti sono visibili nel riepilogo operativo.</div>
+                        <ul v-if="operationalAlerts.length" class="operational-alert-list" aria-label="Notifiche operative">
+                            <li v-for="alert in operationalAlerts" :key="alert.id" :class="{ 'operational-alert-unread': !alert.read_at }">
+                                <div class="operational-alert-copy"><div class="operational-alert-tags"><span :class="['status-tag', alert.status === 'resolved' ? 'enabled' : monitoringTone(alert.severity)]">{{ alert.status === 'resolved' ? 'Rientrata' : 'Attiva' }}</span><span class="status-tag disabled">{{ alert.read_at ? 'Letta' : 'Da leggere' }}</span></div><h3>{{ monitoringIssueLabel(alert.code) }}</h3><p>{{ monitoringSources[alert.source] || 'Registro operazioni' }}<span v-if="monitoringIssueConnection(alert)"> · {{ monitoringIssueConnection(alert) }}</span></p><p>Attivata il <time :datetime="alert.activated_at">{{ time(alert.activated_at) }}</time><span v-if="alert.resolved_at"> · Rientrata il <time :datetime="alert.resolved_at">{{ time(alert.resolved_at) }}</time></span></p><small>{{ alert.issue_count }} {{ alert.issue_count === 1 ? 'segnalazione nell’ultima rilevazione' : 'segnalazioni nell’ultima rilevazione' }}</small></div>
+                                <div class="operational-alert-actions"><button v-if="!alert.read_at" class="btn btn-outline-secondary btn-sm" :disabled="busy" @click="markOperationalAlertRead(alert)">Segna come letta</button><button class="btn btn-outline-secondary btn-sm" :disabled="busy" @click="navigate(monitoringDestination(alert.source))">Verifica segnalazione</button></div>
+                            </li>
+                        </ul>
+                        <button v-if="nextAlertCursor" class="btn btn-outline-secondary m-3" :disabled="busy" @click="run(() => loadOperationalAlerts(true))">Carica notifiche precedenti</button>
+                        <div class="feature-note">Segnare una notifica come letta non risolve l’anomalia e non reinvia operazioni. Il rientro viene rilevato dai controlli successivi.</div>
+                    </section>
+                    <section class="surface" aria-label="Preferenze email operative"><div class="section-heading"><div><h2>Preferenze email operative</h2><p>Scegli se ricevere anche un’email per le nuove segnalazioni.</p></div></div>
+                        <div v-if="alertPreferencesFailed" class="alert alert-warning alert-center-notice" role="status">{{ alertPreferences ? 'Preferenze non aggiornate. Sono mostrate le ultime impostazioni caricate.' : 'Preferenze email non disponibili. Usa Aggiorna notifiche per riprovare.' }}</div>
+                        <div v-if="alertPreferencesError" class="alert alert-danger alert-center-notice" role="status">{{ alertPreferencesError }}</div><div v-if="alertPreferencesNotice" class="alert alert-info alert-center-notice" role="status">{{ alertPreferencesNotice }}</div>
+                        <div v-if="!alertPreferences && !alertPreferencesFailed" class="compact-empty">Caricamento delle preferenze...</div>
+                        <form v-if="alertPreferences" class="operational-email-form" aria-label="Preferenze email operative" @submit.prevent="saveAlertPreferences">
+                            <p v-if="!alertPreferences.email_available" class="help-text">Il servizio email per gli avvisi operativi non è ancora disponibile. Le notifiche restano consultabili in questa pagina.</p>
+                            <p v-if="!user.email_verified_at" class="help-text">Conferma l’indirizzo email in Sicurezza account per attivare gli avvisi email. <button class="btn-link-inline" type="button" :disabled="busy" @click="navigate('security')">Apri Sicurezza account</button></p>
+                            <label class="operational-email-toggle"><input v-model="alertPreferenceDraft.email_enabled" class="form-check-input" type="checkbox" :disabled="busy || (!canEnableAlertEmail && !alertPreferenceDraft.email_enabled)"><span>Ricevi email per le nuove segnalazioni operative</span></label>
+                            <label class="field">Quali notifiche inviare<select v-model="alertPreferenceDraft.email_min_severity" class="form-select" aria-label="Quali notifiche inviare" :disabled="busy || !canEnableAlertEmail || !alertPreferenceDraft.email_enabled"><option value="critical">Solo segnalazioni critiche</option><option value="warning">Segnalazioni critiche e avvisi</option></select></label>
+                            <p class="help-text">L’email riguarda le nuove attivazioni delle anomalie persistenti. Il salvataggio della preferenza non conferma la consegna di un messaggio.</p><button class="btn btn-primary" :disabled="busy || (alertPreferenceDraft.email_enabled && !canEnableAlertEmail)">Salva preferenze email</button>
+                        </form>
+                    </section>
                 </template>
                 <template v-if="page === 'security'">
                     <div v-if="!securityLoaded" class="surface compact-empty">Caricamento delle impostazioni di sicurezza...</div>

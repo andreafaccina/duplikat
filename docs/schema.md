@@ -8,6 +8,7 @@ erDiagram
   users ||--o{ copy_rules : owns
   users ||--o{ trade_events : owns
   users ||--o{ audit_entries : records
+  users ||--o{ operational_alerts : receives
   trading_accounts ||--o{ copy_rules : master_or_follower
   trading_accounts ||--o{ trade_events : publishes
   trade_events ||--o{ copy_executions : fans_out
@@ -25,6 +26,7 @@ erDiagram
 | copy_executions | user_id, trade_event_id, copy_rule_id, status pending/simulated/rejected/failed, reason, volume_micros, processed_at | event/rule unique; user/id; user/status/created_at |
 | paper_positions | user_id, copy_rule_id, follower_account_id, position_ref, symbol, side, volume_micros, status | rule/position unique; follower/status |
 | audit_entries | user_id, action, context JSON, created_at | user/id |
+| operational_alerts | user/fingerprint, code/source/entity, severity/count, status pending/active/resolved, generation, first/last seen, activated/resolved/read/email_queued_at | user/fingerprint unique; indici user/status, user/activated/id e user/read/activated; nessun payload broker |
 | jobs, failed_jobs | standard Laravel database queue | queue e failed UUID |
 | password_reset_tokens | email, token hash, created_at | un token attivo per email, scadenza e consumo monouso del broker |
 | sessions, cache | standard Laravel session e rate limiter/cache | tabelle infrastrutturali |
@@ -48,6 +50,8 @@ erDiagram
 | billing_renewals | user/subscription/mandato, periodo, UUID richiesta, payment ID, importo, stato e istante avvio addebito | unique subscription/periodo e payment ID; unknown mai reinviato automaticamente |
 
 Piani, checkout, abbonamenti, pagamenti ed eventi contengono riferimenti distinti per provider. I precedenti campi Stripe restano nullable per compatibilità; i vincoli provider/identificativo distinguono PayPal e Axerve. Il piano contiene `paypal_plan_id` e `bancasella_enabled` oltre al riferimento Stripe. Il consenso Axerve viene registrato sul checkout e sul mandato; gli esiti e i rinnovi condividono l'owner lock e gli stessi diritti commerciali dei connettori di trading. Il rollback della migrazione multiprovider rifiuta di eliminare questo schema se esistono record non Stripe.
+
+Gli utenti contengono anche `operational_email_enabled` (false) e `operational_email_min_severity` (critical), modificabili soltanto dalla rotta preferenze autorizzata. Ogni avviso conserva l'ultima occorrenza della stessa condizione; la ricomparsa incrementa generation e resetta lettura e accodamento. Il marcatore email e il job cifrato notifications vengono committati sulla stessa connessione database.
 
 I token degli EA non sono password broker: vengono mostrati una sola volta e conservati soltanto come SHA-256. Le credenziali autorizzano esclusivamente un'identità piattaforma/login/server. Le snapshot non contengono password. Il server normalizza i numeri prima di confrontare sequence e magic; i prezzi restano stringhe decimali. Il volume iniziale della copia deriva dal volume eseguito nella ricevuta confermata, distinto da eventuali riduzioni manuali già visibili nello snapshot.
 

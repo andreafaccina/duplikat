@@ -12,7 +12,7 @@ Duplikat riprende il modello mentale account → master/follower → impostazion
 | Conti | Creazione, sospensione, limiti volume e esposizione |
 | Impostazioni copia | Master/follower, moltiplicatore fisso, filtro simboli, toggle regola |
 | Registro | Esiti pending/simulated/rejected/failed, motivi e paginazione cursor |
-| Monitoraggio | Stato dei propri collegamenti, heartbeat, esiti incerti, attese prolungate, errori paper e p50/p95/massimo MT4/MT5 |
+| Monitoraggio | Stato dei propri collegamenti, anomalie e p50/p95/massimo; centro notifiche con lettura, rientro, cursore e preferenze email |
 | Audit | Configurazioni ed eventi accettati, paginazione cursor |
 | cTrader demo | Stato configurazione server, OAuth, import demo, heartbeat, copie broker, comandi e rivalutazione dei soli close/amend rifiutati |
 | MT4 / MT5 demo | Pairing, token monouso, sorgenti EA/include, snapshot recenti, copie, comandi, tempi coda/conferma, revoca/rotazione e rivalutazione dei rifiuti noti |
@@ -20,6 +20,8 @@ Duplikat riprende il modello mentale account → master/follower → impostazion
 | Amministrazione piani | Catalogo mensile, prezzi/valuta/limiti, riferimenti Stripe/PayPal e abilitazione Axerve; interruttori provider separati; visibile solo is_admin, autorizzazione anche server |
 
 Il monitoraggio si carica soltanto all'apertura della pagina o su aggiornamento manuale. Un aggiornamento fallito conserva la rilevazione precedente con un avviso; logout e perdita della sessione cancellano i dati. I collegamenti alle sezioni operative non inviano comandi. I tempi indicano finestra, campioni disponibili e assenza di dati; sono misure registrate dal server, non una garanzia di latenza broker. Il riepilogo copre connettività, esiti incerti, attese ed errori paper; i rifiuti broker rimangono consultabili nelle pagine dei connettori.
+
+Il Centro notifiche e le preferenze si caricano indipendentemente dallo snapshot: un errore non cancella l'ultimo elenco disponibile né lo presenta come vuoto. Le pagine sono deduplicate per ID e la lettura invia generation; un 409 ricarica l'elenco senza segnare la nuova occorrenza come letta. Le email sono opzionali, disattivate per default, con soglia criticità/avvisi; l'utente può sempre disattivarle. L'abilitazione richiede email verificata e servizio disponibile. Il link `?alerts=1` viene rimosso dall'URL e conserva soltanto l'intento di apertura fino al completamento del login, inclusa MFA.
 
 I token EA esistono soltanto nello stato in memoria del drawer e vengono cancellati alla chiusura, navigazione o logout: non usano localStorage/sessionStorage. Le regole MT4/MT5 possono collegare due terminal_demo anche su piattaforme diverse; terminal_pending resta escluso finché non arriva uno snapshot valido. L'operatore installa un EA per conto sui propri terminali, che devono rimanere attivi. Il simulatore del cockpit resta esclusivamente paper.
 

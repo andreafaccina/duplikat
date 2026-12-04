@@ -20,6 +20,10 @@ Base URL `/api/v1`. JSON same-origin con cookie di sessione Laravel. Non è un'A
 | POST | `/logout` | 204, sessione invalidata |
 | GET | `/overview` | user, accounts, rules, open positions, stats; liste limitate a 100 |
 | GET | `/monitoring` | Rilevazione operativa del solo proprietario: connessioni, segnalazioni aggregate, riepilogo e tempi MT4/MT5; nessuna mutazione |
+| GET | `/alerts` | Avvisi già attivati del proprietario, cursore da 50, unread_count; ordinati per activated_at/id decrescenti |
+| PATCH | `/alerts/{id}/read` | generation obbligatoria; lettura idempotente, 409 se l'occorrenza è cambiata, nessuna risoluzione o azione di trading |
+| GET | `/alert-preferences` | email_enabled, email_min_severity e disponibilità del servizio email |
+| PATCH | `/alert-preferences` | email_enabled boolean e email_min_severity critical/warning; abilitazione solo con email verificata e servizio disponibile |
 | GET | `/accounts?cursor=...` | Paginazione cursor, 50 per pagina |
 | POST | `/accounts` | name, platform (mt4/mt5/ctrader/paper), broker, login, max_order_micros, max_exposure_micros; 201 |
 | PATCH | `/accounts/{id}` | status (active/paused), max_order_micros, max_exposure_micros |
@@ -57,6 +61,10 @@ Heartbeat valido: compreso tra now−30s e now, con lease futura e stato attivo.
 
 `latency` usa fino a 500 comandi terminale con conferma nelle ultime 24 ore, ordinati per conferma e ID decrescenti. I timestamp server devono rispettare `0 <= queued_at_ms <= dispatched_at_ms <= confirmed_at_ms <= now`. Ogni misura riporta `samples`, `p50_ms`, `p95_ms`, `max_ms`; i percentili sono nearest-rank (`ceil(N × p)`), null senza campioni. `queue_wait` misura creazione→preparazione invio server, `confirmation` invio predisposto→conferma/riconciliazione, `total` creazione→conferma. `dispatched_at_ms` viene registrato prima di scrivere la risposta HTTP/SSE: non dimostra l'istante di ricezione sul terminale. Non sono misure isolate del tempo broker; nessuna metrica cTrader viene dedotta.
 
+Gli avvisi operativi sono separati dalla rilevazione immediata `/monitoring`: lo scanner crea pending, attiva dopo osservazioni distinte a distanza minima configurata (default 120s) e registra il rientro. `/alerts` espone soltanto activated_at non null: id, code, source, entity_id, severity, issue_count, status, generation, first_seen_at, last_seen_at, activated_at, resolved_at e read_at. Nessun fingerprint, marcatore email, token o payload. La ricomparsa riusa l'ID, incrementa generation e azzera activated_at/read_at durante la nuova attesa: viene conservata l'ultima occorrenza, non l'intera storia. I client che accodano pagine devono deduplicare per ID; aggiornare l'elenco dopo un conflitto di generazione.
+
+Lettura e disattivazione email restano disponibili con email non verificata o servizio email spento. Abilitare l'email richiede entrambi i campi di preferenza validi, indirizzo verificato e servizio configurato; il corpo non può scegliere destinatario o proprietario. La modifica è auditata. Il consenso non attiva invii retroattivi per avvisi già attivi. Il link email `/?alerts=1` seleziona il centro dopo login/MFA, senza concedere diritti.
+
 La verifica email usa `GET /email/verify/{id}/{hash}?expires=...&signature=...`, fuori dal prefisso API, con firma relativa Laravel e scadenza di un'ora. Il destinatario deve accedere con lo stesso account; il browser anonimo viene rinviato alla SPA conservando il link soltanto in memoria. I link email usano APP_URL configurato, non l'Host ricevuto. Un parametro `email_verified=1` non concede diritti nel frontend.
 
 Le sessioni web memorizzano una versione di autenticazione verificata a ogni richiesta protetta. Password reset e modifiche MFA invalidano le altre sessioni; una risposta 401 per sessione revocata include un nuovo csrf_token. Il client deve aggiornarlo anche sulle risposte di errore. L'accesso a terminali/worker e i webhook restano separati dalle sessioni browser. L'email non verificata blocca attivazione MFA, nuovi collegamenti, rotazioni dei token, autorizzazione/import cTrader, checkout e modifiche amministrative, senza bloccare lettura, pausa, revoca o disdetta.
@@ -83,9 +91,9 @@ Exchange/session/claim espongono al gateway `X-Duplikat-Scope` (HMAC opaco del p
 
 L'IPC locale dell'EA usa `POST http://127.0.0.1:8091/exchange`. Lo stesso snapshot viene conservato finché arriva `REPLY\nOK|...`; `WAIT` indica attesa asincrona, `PUSH\nCOMMAND|...` non avanza la sequenza. `X-Duplikat-Poll: 1` consente di ricevere push senza upload, con session_id/sequence; `X-Duplikat-Receipt-Pending: 1` impedisce push mentre una ricevuta attende ACK. Replay identici vengono deduplicati nel relay e nel ledger, oltre al journal nativo prima del broker.
 
-`GET /api/v1/terminals` include nei comandi `queue_wait_ms` (creazione coda → consegna) e `confirmation_ms` (consegna → evidenza autorevole di esecuzione). Null significa misura non disponibile. I quattro timestamp epoch-ms usano l'orologio server; non misurano il tempo trascorso prima dell'arrivo dello snapshot master né la sola latenza del broker.
+`GET /api/v1/terminals` include nei comandi `queue_wait_ms` (creazione coda → preparazione dell'invio dal server) e `confirmation_ms` (invio predisposto → conferma/riconciliazione server). Null significa misura non disponibile. I quattro timestamp epoch-ms usano l'orologio server; non provano l'istante di ricezione sul terminale, non misurano il tempo trascorso prima dell'arrivo dello snapshot master né la sola latenza del broker.
 
-Tutte le rotte tranne login/register richiedono sessione autenticata. Endpoint JSON: 401 non autenticato, 404 risorsa inesistente o altrui, 409 UUID già usato con payload differente, 419 CSRF/sessione scaduta, 422 validazione, 429 throttling. Limiti: login 10/min per IP e 5/min per email, registrazione 10/ora per IP, API autenticata 180/min per utente. In produzione usare cache condivisa e configurare trusted proxy esplicitamente.
+Le rotte del workspace nel gruppo protetto richiedono sessione autenticata e versione corrente. Login, registrazione, recupero/reset password e challenge MFA hanno confini distinti; la challenge richiede il tentativo di accesso pendente. Gli ingress terminali usano bearer e i callback di pagamento verificano il provider; non usano la sessione browser. Endpoint JSON: 401 non autenticato, 404 risorsa inesistente o altrui, 409 UUID già usato con payload differente, 419 CSRF/sessione scaduta, 422 validazione, 429 throttling. Limiti: login 10/min per IP e 5/min per email, registrazione 10/ora per IP, API autenticata 180/min per utente. In produzione usare cache condivisa e configurare trusted proxy esplicitamente.
 
 ## Esempio: apertura e chiusura
 ```json

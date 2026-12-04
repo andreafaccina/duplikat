@@ -20,7 +20,7 @@ class User extends Authenticatable implements MustVerifyEmail
     /** @use HasFactory<UserFactory> */
     use HasFactory, Notifiable;
 
-    protected $attributes = ['auth_version' => 0];
+    protected $attributes = ['auth_version' => 0, 'operational_email_enabled' => false, 'operational_email_min_severity' => 'critical'];
 
     public function sendEmailVerificationNotification(): void
     {
@@ -41,6 +41,7 @@ class User extends Authenticatable implements MustVerifyEmail
     {
         return [
             'auth_version' => 'integer',
+            'operational_email_enabled' => 'boolean',
             'two_factor_secret' => 'encrypted',
             'two_factor_confirmed_at' => 'immutable_datetime',
             'two_factor_last_step' => 'integer',
