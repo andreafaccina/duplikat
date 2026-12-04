@@ -10,7 +10,7 @@ Questa lista descrive lo stato e le evoluzioni previste. Sono implementati il mo
 | Implementato per MT4/MT5 e cTrader demo, da estendere | Mapping simboli | Alias espliciti EURUSD/GBPUSD, valute/specs verificate e identità congelata; restano altri strumenti, conversioni e collaudo broker |
 | Essenziale | Gestione rischio | Dimensionamento per equity/rischio, margine, esposizione, limiti monetari e controlli su prezzi ed eventi obsoleti |
 | Implementato, da collaudare la consegna email | Sicurezza utenti | Recupero password, verifica email, MFA TOTP e recovery code, revoca sessioni; segreti cifrati e notifiche su coda separata |
-| Implementato, da estendere prima del lancio | Monitoraggio | Pagina tenant, centro notifiche persistenti e email opzionali su nuova attivazione; restano collaudo SMTP, metriche cTrader/infrastruttura, altri canali e recupero controllato dei job falliti |
+| Implementato, da estendere prima del lancio | Monitoraggio | Pagina tenant, tempi server MT4/MT5 e cTrader separati, centro notifiche ed email opzionali; restano collaudo SMTP/broker, metriche infrastruttura, altri canali e recupero controllato dei job falliti |
 | Implementato, da collaudare con Stripe test | Piani, pagamenti e abbonamenti | Free 1 master → 1 follower fino a 60 aperture/mese UTC; catalogo amministrativo, checkout e portale, webhook firmati, diritti e contatori atomici nei tre motori |
 | Prima del lancio | Verifica operativa | Test concorrenti su MySQL, failure injection, backup e ripristino, prove di carico |
 | Commerciale | Amministrazione clienti | Gestione utenti, ruoli e permessi amministrativi |

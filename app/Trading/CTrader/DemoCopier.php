@@ -176,8 +176,9 @@ class DemoCopier
     /** The durable submitting record commits BEFORE a single broker send. */
     private function execute(CTraderConnection $connection, CopyRule $rule, TradingAccount $follower, CTraderCopy $copy, string $kind, array $payload, array &$positions, DemoClientContract $client, string $leaseOwner): void
     {
+        $queuedAtMs = now()->getTimestampMs();
         $this->leases->renew($connection->id, $leaseOwner);
-        $command = DB::transaction(function () use ($connection, $rule, $follower, $copy, $kind, $payload, $positions, $leaseOwner): ?CTraderCommand {
+        $command = DB::transaction(function () use ($connection, $rule, $follower, $copy, $kind, $payload, $positions, $leaseOwner, $queuedAtMs): ?CTraderCommand {
             $owner = User::whereKey($connection->user_id)->lockForUpdate()->firstOrFail();
             $currentConnection = CTraderConnection::whereKey($connection->id)->lockForUpdate()->firstOrFail();
             if ($currentConnection->lease_owner !== $leaseOwner || ! $currentConnection->lease_expires_at?->isFuture() || $currentConnection->status === 'revoked') {
@@ -238,7 +239,7 @@ class DemoCopier
                 'user_id' => $owner->id, 'ctrader_connection_id' => $connection->id, 'ctrader_copy_id' => $copy->id,
                 'command_id' => $uuid, 'kind' => $kind, 'payload' => $payload, 'status' => 'submitting',
                 'requested_volume' => (int) ($payload['volume'] ?? 0), 'before_volume' => $copy->follower_volume,
-                'sent_at' => now(),
+                'sent_at' => now(), 'queued_at_ms' => $queuedAtMs, 'dispatched_at_ms' => now()->getTimestampMs(),
             ]);
         }, 3);
         if (! $command) {
@@ -486,6 +487,10 @@ class DemoCopier
     {
         DB::transaction(function () use ($command, $copy, $positionId, $volume, $leaseOwner, $orderId): void {
             User::whereKey($copy->user_id)->lockForUpdate()->firstOrFail();
+            $command->refresh();
+            if ($command->status === 'filled') {
+                return;
+            }
             $connection = CTraderConnection::whereKey($command->ctrader_connection_id)->lockForUpdate()->firstOrFail();
             if ($connection->lease_owner !== $leaseOwner || ! $connection->lease_expires_at?->isFuture()) {
                 CTraderCommand::whereKey($command->id)->where('status', '!=', 'filled')
@@ -493,7 +498,8 @@ class DemoCopier
 
                 return;
             }
-            $command->update(['status' => 'filled', 'broker_position_id' => $positionId, 'broker_order_id' => $orderId ?: null, 'error_code' => null, 'finished_at' => now()]);
+            $command->update(['status' => 'filled', 'broker_position_id' => $positionId, 'broker_order_id' => $orderId ?: null, 'error_code' => null, 'finished_at' => now(),
+                'confirmed_at_ms' => $command->confirmed_at_ms ?? now()->getTimestampMs()]);
             $attributes = ['follower_position_id' => $positionId, 'follower_volume' => $volume, 'status' => $volume > 0 ? 'open' : 'closed'];
             if ($command->kind === 'open') {
                 $attributes['follower_initial_volume'] = $volume;

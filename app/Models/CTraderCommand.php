@@ -27,6 +27,9 @@ class CTraderCommand extends Model
             'payload' => 'array',
             'requested_volume' => 'integer',
             'before_volume' => 'integer',
+            'queued_at_ms' => 'integer',
+            'dispatched_at_ms' => 'integer',
+            'confirmed_at_ms' => 'integer',
             'sent_at' => 'immutable_datetime',
             'finished_at' => 'immutable_datetime',
         ];

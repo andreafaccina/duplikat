@@ -74,7 +74,8 @@ class MonitoringSnapshot
             ],
             'connections' => $connections,
             'issues' => $issues,
-            'latency' => $this->latency($userId, $now),
+            'latency' => $this->latency('terminal_commands', $userId, $now),
+            'ctrader_latency' => $this->latency('ctrader_commands', $userId, $now),
         ];
     }
 
@@ -171,9 +172,10 @@ class MonitoringSnapshot
     }
 
     /** @return array<string, mixed> */
-    private function latency(int $userId, CarbonImmutable $now): array
+    private function latency(string $table, int $userId, CarbonImmutable $now): array
     {
-        $samples = $this->commands('terminal_commands', $userId)
+        $samples = $this->commands($table, $userId)
+            ->when($table === 'ctrader_commands', fn (Builder $query): Builder => $query->where('status', 'filled'))
             ->whereBetween('confirmed_at_ms', [$now->subHours(self::LatencyWindowHours)->getTimestampMs(), $now->getTimestampMs()])
             ->whereNotNull('queued_at_ms')->whereNotNull('dispatched_at_ms')->where('queued_at_ms', '>=', 0)
             ->whereColumn('dispatched_at_ms', '>=', 'queued_at_ms')->whereColumn('confirmed_at_ms', '>=', 'dispatched_at_ms')
@@ -189,7 +191,7 @@ class MonitoringSnapshot
         }
 
         return [
-            'source' => 'terminal_commands',
+            'source' => $table,
             'window_hours' => self::LatencyWindowHours,
             'sample_limit' => self::LatencySampleLimit,
             'samples' => $samples->count(),

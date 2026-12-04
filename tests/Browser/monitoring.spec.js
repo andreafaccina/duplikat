@@ -7,6 +7,7 @@ const emptySnapshot = () => ({
     summary: { status: 'idle', connections_total: 0, connections_online: 0, connections_attention: 0, issues_total: 0, uncertain_commands: 0, paper_failed: 0, pending_stale: 0 },
     connections: [], issues: [],
     latency: { source: 'terminal_commands', window_hours: 24, sample_limit: 500, samples: 0, queue_wait: emptyMetric(), confirmation: emptyMetric(), total: emptyMetric() },
+    ctrader_latency: { source: 'ctrader_commands', window_hours: 24, sample_limit: 500, samples: 0, queue_wait: emptyMetric(), confirmation: emptyMetric(), total: emptyMetric() },
 });
 
 function healthySnapshot() {
@@ -14,6 +15,7 @@ function healthySnapshot() {
     snapshot.summary = { ...snapshot.summary, status: 'healthy', connections_total: 1, connections_online: 1 };
     snapshot.connections = [{ key: 'terminal:1', kind: 'mt5', name: 'Follower demo', status: 'online', last_seen_at: '2026-12-04T09:59:59Z', issues: [] }];
     snapshot.latency = { ...snapshot.latency, samples: 2, queue_wait: { samples: 2, p50_ms: 0, p95_ms: 12, max_ms: 12 }, confirmation: { samples: 2, p50_ms: 50, p95_ms: 120, max_ms: 120 }, total: { samples: 2, p50_ms: 50, p95_ms: 132, max_ms: 132 } };
+    snapshot.ctrader_latency = { ...snapshot.ctrader_latency, samples: 3, queue_wait: { samples: 3, p50_ms: 0, p95_ms: 31, max_ms: 31 }, confirmation: { samples: 3, p50_ms: 400, p95_ms: 1000, max_ms: 1000 }, total: { samples: 3, p50_ms: 400, p95_ms: 1031, max_ms: 1031 } };
     return snapshot;
 }
 
@@ -51,6 +53,7 @@ test('monitoring loads only on demand and an empty workspace has no invented lat
     await expect(page.getByText('Nessuna connessione attiva', { exact: true })).toBeVisible();
     await expect(page.getByText('Nessun collegamento demo configurato.', { exact: false })).toBeVisible();
     await expect(page.getByRole('table', { name: 'Tempi di consegna MetaTrader' }).getByText('Dati insufficienti')).toHaveCount(9);
+    await expect(page.getByRole('table', { name: 'Tempi di copia cTrader' }).getByText('Dati insufficienti')).toHaveCount(9);
     expect(calls.monitoring).toBe(1);
     await page.getByRole('button', { name: 'Cockpit', exact: true }).click();
     await page.clock.runFor(16000);
@@ -68,8 +71,9 @@ test('healthy connections show measured percentiles and a zero duration remains 
     await expect(row.getByRole('cell').nth(2)).toHaveText('0 ms');
     await expect(row.getByRole('cell').nth(3)).toHaveText('12 ms');
     await expect(page.locator('time')).toHaveAttribute('datetime', '2026-12-04T10:00:00Z');
-    await expect(page.getByText('Fino a 500 comandi confermati nelle ultime 24 ore.', { exact: false })).toBeVisible();
-    await expect(page.getByText('Per cTrader queste metriche non sono ancora disponibili.', { exact: false })).toBeVisible();
+    const metaTraderPanel = page.locator('section').filter({ has: page.getByRole('heading', { name: 'Tempi misurati MT4 / MT5', exact: true }) });
+    await expect(metaTraderPanel.getByText('Fino a 500 comandi confermati nelle ultime 24 ore.', { exact: false })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Tempi misurati cTrader', exact: true })).toBeVisible();
     const navigation = page.getByRole('navigation', { name: 'Navigazione principale' });
     const logout = page.getByRole('button', { name: 'Esci', exact: true });
     for (const height of [900, 768]) {
@@ -81,6 +85,46 @@ test('healthy connections show measured percentiles and a zero duration remains 
         await expect(lastItem).toBeInViewport({ ratio: 1 });
         await expect(logout).toBeInViewport({ ratio: 1 });
     }
+});
+
+test('cTrader timings keep their own sample and percentiles while zero remains a measured duration', async ({ page }) => {
+    await mockMonitoring(page, [healthySnapshot()]);
+
+    await openMonitoring(page);
+
+    const ctraderPanel = page.locator('section').filter({ has: page.getByRole('heading', { name: 'Tempi misurati cTrader', exact: true }) });
+    const ctraderTable = ctraderPanel.getByRole('table', { name: 'Tempi di copia cTrader' });
+    const preparation = ctraderTable.getByRole('row').filter({ hasText: 'Preparazione' });
+    const confirmation = ctraderTable.getByRole('row').filter({ hasText: 'Conferma o riconciliazione' });
+    await expect(ctraderPanel.getByText('Campione disponibile: 3 comandi.', { exact: false })).toBeVisible();
+    await expect(preparation.getByRole('cell').nth(1)).toHaveText('3');
+    await expect(preparation.getByRole('cell').nth(2)).toHaveText('0 ms');
+    await expect(preparation.getByRole('cell').nth(3)).toHaveText('31 ms');
+    await expect(confirmation.getByRole('cell').nth(2)).toHaveText('400 ms');
+    await expect(confirmation.getByRole('cell').nth(3)).toHaveText('1000 ms');
+    await expect(ctraderTable.getByRole('row').filter({ hasText: 'Tempo complessivo' }).getByRole('cell').nth(3)).toHaveText('1031 ms');
+    await expect(ctraderTable.getByText('Dati insufficienti')).toHaveCount(0);
+    const terminal = page.getByRole('table', { name: 'Tempi di consegna MetaTrader' }).getByRole('row').filter({ hasText: 'Conferma dal terminale' });
+    await expect(terminal.getByRole('cell').nth(1)).toHaveText('2');
+    await expect(terminal.getByRole('cell').nth(2)).toHaveText('50 ms');
+    await expect(ctraderPanel.getByText('Tempi del server: comprendono le attese interne, i limiti API e la riconciliazione.', { exact: false })).toBeVisible();
+    await expect(ctraderPanel.getByText('Non includono il ritardo precedente all’osservazione della variazione sul master', { exact: false })).toBeVisible();
+    await page.setViewportSize({ width: 390, height: 844 });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+});
+
+test('a legacy monitoring response leaves cTrader timings empty without reusing MetaTrader values', async ({ page }) => {
+    const legacy = healthySnapshot();
+    delete legacy.ctrader_latency;
+    await mockMonitoring(page, [legacy]);
+
+    await openMonitoring(page);
+
+    const ctraderPanel = page.locator('section').filter({ has: page.getByRole('heading', { name: 'Tempi misurati cTrader', exact: true }) });
+    await expect(ctraderPanel.getByText('Campione disponibile: 0 comandi.', { exact: false })).toBeVisible();
+    await expect(ctraderPanel.getByRole('table', { name: 'Tempi di copia cTrader' }).getByText('Dati insufficienti')).toHaveCount(9);
+    const terminal = page.getByRole('table', { name: 'Tempi di consegna MetaTrader' }).getByRole('row').filter({ hasText: 'Conferma dal terminale' });
+    await expect(terminal.getByRole('cell').nth(2)).toHaveText('50 ms');
 });
 
 test('critical issues escape connection names and navigation never retries trading operations', async ({ page }) => {
@@ -120,15 +164,19 @@ test('a failed refresh preserves the last snapshot and a successful retry replac
     const calls = await mockMonitoring(page, [healthySnapshot(), { status: 503, message: failureMessage }, replacement]);
     await openMonitoring(page);
     await expect(page.getByText('Nessuna anomalia rilevata', { exact: true })).toBeVisible();
+    const ctraderConfirmation = page.getByRole('table', { name: 'Tempi di copia cTrader' }).getByRole('row').filter({ hasText: 'Conferma o riconciliazione' });
+    await expect(ctraderConfirmation.getByRole('cell').nth(2)).toHaveText('400 ms');
     const refresh = page.getByRole('button', { name: 'Aggiorna monitoraggio', exact: true });
     await refresh.click();
     await expect(page.getByText('Aggiornamento non riuscito.', { exact: false })).toBeVisible();
     await expect(page.getByRole('alert')).toHaveText(failureMessage);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
     await expect(page.getByText('Follower demo', { exact: true })).toBeVisible();
+    await expect(ctraderConfirmation.getByRole('cell').nth(2)).toHaveText('400 ms');
     await expect(page.locator('time')).toHaveAttribute('datetime', '2026-12-04T10:00:00Z');
     await refresh.click();
     await expect(page.getByText('Nessuna connessione attiva', { exact: true })).toBeVisible();
+    await expect(page.getByRole('table', { name: 'Tempi di copia cTrader' }).getByText('Dati insufficienti')).toHaveCount(9);
     await expect(page.locator('time')).toHaveAttribute('datetime', '2026-12-04T10:05:00Z');
     await expect(page.getByText('Aggiornamento non riuscito.', { exact: false })).toHaveCount(0);
     expect(calls.monitoring).toBe(3);
@@ -151,5 +199,6 @@ test('a revoked session removes private monitoring data and updates the CSRF tok
     await page.getByRole('button', { name: 'Aggiorna monitoraggio', exact: true }).click();
     await expect(page.getByRole('button', { name: 'Accedi al cockpit', exact: true })).toBeVisible();
     await expect(page.getByText('Follower demo', { exact: true })).toHaveCount(0);
+    await expect(page.getByRole('table', { name: 'Tempi di copia cTrader' })).toHaveCount(0);
     await expect(page.locator('meta[name="csrf-token"]')).toHaveAttribute('content', 'csrf_session_revoked');
 });
