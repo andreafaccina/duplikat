@@ -1,5 +1,9 @@
 # Schema database
 
+users aggiunge admin_copy_paused boolean default false e admin_copy_pause_version unsigned integer default 0, non mass-assignable e visibili al proprio utente. Il blocco è indipendente da copy_paused e viene applicato alle nuove aperture nei tre motori. La migrazione inversa rifiuta la rimozione se esiste un blocco attivo o una versione già incrementata. L'audit sul destinatario registra l'amministratore, il motivo e la versione della modifica.
+
+copy_executions aggiunge dispatch_generation unsigned integer default 1, con cast e default corrispondenti nel modello. Ogni recupero paper incrementa il valore e lo salva nel nuovo job; payload preesistenti senza proprietà usano 1. Il rollback rifiuta di eliminare la colonna se un record ha generazione superiore a 1. Il ledger mantiene la stessa identità di esecuzione e i vecchi job falliti non vengono cancellati.
+
 Gli avvisi sui rinnovi riusano billing_subscriptions, billing_renewals, billing_mandates e operational_alerts, senza nuove colonne. Le letture scelgono campi pubblici e verificano proprietario e coerenza dei collegamenti; il token del mandato non viene selezionato. Il fingerprint distingue il rinnovo incerto oppure l'abbonamento/periodo pagato delle altre condizioni, con severità fissa per codice. Gli stati commerciali continuano a essere aggiornati soltanto dai servizi di pagamento esistenti.
 
 Il report attività riusa i tre ledger e aggiunge a copy_executions, terminal_commands e ctrader_commands un indice (user_id,created_at,id) per intervallo temporale e cursore. Non crea una tabella report o una copia persistente dei dati. La migrazione inversa elimina soltanto questi indici, senza toccare gli eventi o i comandi.

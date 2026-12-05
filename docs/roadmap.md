@@ -10,10 +10,10 @@ Questa lista descrive lo stato e le evoluzioni previste. Sono implementati il mo
 | Implementato per MT4/MT5 e cTrader demo, da estendere | Mapping simboli | Alias espliciti EURUSD/GBPUSD, valute/specs verificate e identità congelata; restano altri strumenti, conversioni e collaudo broker |
 | Essenziale | Gestione rischio | Dimensionamento per equity/rischio, margine, esposizione, limiti monetari e controlli su prezzi ed eventi obsoleti |
 | Implementato, da collaudare la consegna email | Sicurezza utenti | Recupero password, verifica email, MFA TOTP e recovery code, revoca sessioni; segreti cifrati e notifiche su coda separata |
-| Implementato, da estendere prima del lancio | Monitoraggio | Pagina tenant, tempi server MT4/MT5 e cTrader, centro notifiche, avvisi quota80%/esaurita ed email opzionali; restano collaudo SMTP/broker, metriche infrastruttura, altri canali e recupero controllato dei job falliti |
-| Implementato, da collaudare con Stripe test | Piani, pagamenti e abbonamenti | Free 1 master → 1 follower fino a 60 aperture/mese UTC; catalogo amministrativo, checkout e portale, webhook firmati, diritti e contatori atomici nei tre motori |
+| Implementato, da estendere prima del lancio | Monitoraggio | Pagina tenant, tempi server MT4/MT5 e cTrader, notifiche quota/rinnovi e recupero paper controllato; restano collaudo SMTP/broker, metriche infrastruttura e altri canali |
+| Implementato, da collaudare nelle sandbox Stripe, PayPal e Axerve | Piani, pagamenti e abbonamenti | Free 1 master → 1 follower fino a 60 aperture/mese UTC; catalogo amministrativo, checkout e portale, webhook firmati, diritti e contatori atomici nei tre motori |
 | Prima del lancio | Verifica operativa | Test concorrenti su MySQL, failure injection, backup e ripristino, prove di carico |
-| Commerciale | Amministrazione clienti | Gestione utenti, ruoli e permessi amministrativi |
+| Implementato, da estendere | Amministrazione clienti | Ricerca/dettaglio e pausa amministrativa con audit/versione; restano ruoli granulari e ulteriori strumenti di supporto |
 | Report attività implementato, da estendere | Reporting e configurazioni avanzate | Filtri per fonte/data/stato e CSV limitato; restano risultati economici dai fill broker, export asincrono, template, gruppi e filtri per simbolo/orario |
 
 ## Piani e pagamenti: requisiti richiesti

@@ -20,7 +20,12 @@ class ProcessCopyExecution implements ShouldQueue
 
     public int $timeout = 20;
 
-    public function __construct(public int $executionId) {}
+    public int $generation = 1;
+
+    public function __construct(public int $executionId, int $generation = 1)
+    {
+        $this->generation = $generation;
+    }
 
     public function backoff(): array
     {
@@ -35,7 +40,7 @@ class ProcessCopyExecution implements ShouldQueue
         $done = DB::transaction(function () use ($adapter, $initial) {
             $owner = User::whereKey($initial->user_id)->lockForUpdate()->firstOrFail();
             $execution = CopyExecution::with(['event', 'rule'])->findOrFail($this->executionId);
-            if ($execution->status !== 'pending') {
+            if ($execution->status !== 'pending' || $execution->dispatch_generation !== $this->generation) {
                 return true;
             }
             $follower = TradingAccount::findOrFail($execution->rule->follower_account_id);
@@ -57,7 +62,7 @@ class ProcessCopyExecution implements ShouldQueue
         DB::transaction(function () use ($initial): void {
             User::whereKey($initial->user_id)->lockForUpdate()->firstOrFail();
             $execution = CopyExecution::findOrFail($this->executionId);
-            if ($execution->status !== 'pending') {
+            if ($execution->status !== 'pending' || $execution->dispatch_generation !== $this->generation) {
                 return;
             }
             $execution->update(['status' => 'failed', 'reason' => 'queue_attempts_exhausted', 'processed_at' => now()]);

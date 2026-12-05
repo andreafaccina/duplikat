@@ -20,7 +20,8 @@ class User extends Authenticatable implements MustVerifyEmail
     /** @use HasFactory<UserFactory> */
     use HasFactory, Notifiable;
 
-    protected $attributes = ['auth_version' => 0, 'operational_email_enabled' => false, 'operational_email_min_severity' => 'critical'];
+    protected $attributes = ['auth_version' => 0, 'operational_email_enabled' => false, 'operational_email_min_severity' => 'critical',
+        'admin_copy_paused' => false, 'admin_copy_pause_version' => 0];
 
     public function sendEmailVerificationNotification(): void
     {
@@ -50,6 +51,8 @@ class User extends Authenticatable implements MustVerifyEmail
             'two_factor_pending_expires_at' => 'immutable_datetime',
             'is_admin' => 'boolean',
             'copy_paused' => 'boolean',
+            'admin_copy_paused' => 'boolean',
+            'admin_copy_pause_version' => 'integer',
             'email_verified_at' => 'datetime',
             'password' => 'hashed',
         ];

@@ -1,5 +1,9 @@
 # UI architecture
 
+La pagina Clienti è visibile soltanto agli amministratori; l'API verifica il ruolo indipendentemente dalla navigazione. Ricerca e cursori mantengono separati i dati applicati; ruolo revocato, sessione persa e risposte superate cancellano i dati amministrativi. La pausa richiede conferma e motivo visibile nell'audit del cliente; un 409 aggiorna il dettaglio senza ripetere automaticamente la mutazione. Il cliente vede il blocco amministrativo e non può riprendere le nuove aperture dal proprio interruttore; chiusure e gestione delle posizioni restano accessibili.
+
+Il Registro espone Riprova paper soltanto per paper failed con motivo queue_attempts_exhausted. La conferma spiega l'uso delle impostazioni e della quota correnti; il client invia la generazione mostrata e aggiorna Registro/Cockpit dopo la risposta. Un conflitto aggiorna il registro senza un secondo POST. Non sono offerti retry per record rejected/pending o comandi broker incerti.
+
 Monitoraggio e Abbonamento mostrano un banner rinnovi solo per stati attention, uncertain e authorization_required. I testi precisano che derivano dai dati salvati, senza presentare un esito incerto come rifiuto certo. I tre codici sono riconosciuti anche nel Centro notifiche e portano ad Abbonamento. Con rinnovo incerto viene disabilitato l'invito a nuovi acquisti; non vengono aggiunti retry o flussi di addebito. Risposte legacy senza DTO e stati none/ok non producono banner; questi stati non certificano la verifica remota del pagamento.
 
 La pagina **Report attività** mantiene separati filtri in modifica e filtri applicati. Seleziona un motore per volta, periodo UTC e stato; carica pagine da 50 mediante cursore e scarica il CSV dei filtri applicati, fino a 10.000 righe. Le risposte superate da una richiesta successiva non sostituiscono la pagina corrente. Volume e unità sono mostrati separatamente, senza arrotondare le stringhe decimali del server o presentare un risultato economico. Il vecchio Registro operazioni paper rimane disponibile.
@@ -18,6 +22,7 @@ Duplikat riprende il modello mentale account → master/follower → impostazion
 | Conti | Creazione, sospensione, limiti volume e esposizione |
 | Impostazioni copia | Master/follower, moltiplicatore, filtro, toggle e scelta esplicita dei nomi broker per MT4/MT5 e cTrader demo |
 | Registro | Esiti pending/simulated/rejected/failed, motivi e paginazione cursor |
+| Clienti | Solo amministratori: ricerca, dettaglio, piano/quota e pausa amministrativa con conferma, motivo e versione |
 | Report attività | Fonte paper/MT4-MT5/cTrader, periodo UTC e stato, caricamento progressivo ed export CSV dei filtri applicati |
 | Monitoraggio | Stato dei propri collegamenti, anomalie e p50/p95/massimo; centro notifiche con lettura, rientro, cursore e preferenze email |
 | Audit | Configurazioni ed eventi accettati, paginazione cursor |

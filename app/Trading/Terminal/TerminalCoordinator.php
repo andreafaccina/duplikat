@@ -62,7 +62,8 @@ class TerminalCoordinator
                 $this->filled($command);
             }
         }
-        $paused = User::findOrFail($userId)->copy_paused;
+        $owner = User::findOrFail($userId);
+        $paused = $owner->copy_paused || $owner->admin_copy_paused;
         foreach (CopyRule::where('user_id', $userId)->whereIn('master_account_id', $links->keys())->whereIn('follower_account_id', $links->keys())->orderBy('id')->get() as $rule) {
             $master = $links[$rule->master_account_id];
             $follower = $links[$rule->follower_account_id];
@@ -87,7 +88,7 @@ class TerminalCoordinator
 
                     continue;
                 }
-                $reason = $paused ? 'global_pause' : (! $rule->enabled ? 'rule_disabled' : null);
+                $reason = $paused ? ($owner->admin_copy_paused ? 'admin_copy_pause' : 'global_pause') : (! $rule->enabled ? 'rule_disabled' : null);
                 if ($master->account->status !== 'active' || $follower->account->status !== 'active') {
                     $reason = 'account_paused';
                 }

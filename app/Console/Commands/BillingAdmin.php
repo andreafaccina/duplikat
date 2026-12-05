@@ -11,7 +11,7 @@ class BillingAdmin extends Command
 {
     protected $signature = 'billing:admin {email : Email of an existing user} {--revoke : Remove administrator privileges}';
 
-    protected $description = 'Grant or revoke billing administrator privileges for an existing user';
+    protected $description = 'Grant or revoke application administrator privileges for an existing user';
 
     public function handle(): int
     {

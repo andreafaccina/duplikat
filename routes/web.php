@@ -1,6 +1,7 @@
 <?php
 
 use App\Http\Controllers\AccountSecurityController;
+use App\Http\Controllers\AdminCustomerController;
 use App\Http\Controllers\AlertPreferenceController;
 use App\Http\Controllers\AuthController;
 use App\Http\Controllers\BillingController;
@@ -11,6 +12,7 @@ use App\Http\Controllers\EmailVerificationController;
 use App\Http\Controllers\ExecutionReportController;
 use App\Http\Controllers\MonitoringController;
 use App\Http\Controllers\OperationalAlertController;
+use App\Http\Controllers\PaperExecutionRecoveryController;
 use App\Http\Controllers\PasswordController;
 use App\Http\Controllers\SymbolMappingController;
 use App\Http\Controllers\TerminalController;
@@ -46,6 +48,10 @@ Route::prefix('api/v1')->group(function () {
         Route::get('/admin/billing-providers', [BillingProviderController::class, 'index']);
         Route::patch('/admin/billing-providers/{code}', [BillingProviderController::class, 'update'])->whereIn('code', ['stripe', 'paypal', 'bancasella'])->middleware('verified.setup');
         Route::get('/admin/billing-plans', [BillingPlanController::class, 'index']);
+        Route::get('/admin/customers', [AdminCustomerController::class, 'index']);
+        Route::get('/admin/customers/{id}', [AdminCustomerController::class, 'show'])->whereNumber('id');
+        Route::patch('/admin/customers/{id}/copy-pause', [AdminCustomerController::class, 'pause'])->whereNumber('id')
+            ->middleware(['verified.setup', 'throttle:admin-support']);
         Route::post('/admin/billing-plans', [BillingPlanController::class, 'store'])->middleware('verified.setup');
         Route::patch('/admin/billing-plans/{id}', [BillingPlanController::class, 'update'])->whereNumber('id')->middleware('verified.setup');
         Route::get('/terminals', [TerminalController::class, 'index']);
@@ -76,6 +82,8 @@ Route::prefix('api/v1')->group(function () {
         Route::put('/copy-pause', [TradingController::class, 'pause']);
         Route::post('/paper-events', [TradingController::class, 'event']);
         Route::get('/executions', [TradingController::class, 'executions']);
+        Route::post('/paper-executions/{id}/retry', [PaperExecutionRecoveryController::class, 'retry'])->whereNumber('id')
+            ->middleware('throttle:paper-recovery');
         Route::get('/execution-reports', [ExecutionReportController::class, 'index'])->name('execution-reports.index');
         Route::get('/execution-reports/export', [ExecutionReportController::class, 'export'])->middleware('throttle:execution-report-export')->name('execution-reports.export');
         Route::get('/audit', [TradingController::class, 'auditEntries']);

@@ -5,6 +5,7 @@ namespace App\Trading\Terminal;
 use App\Models\AuditEntry;
 use App\Models\TerminalCommand;
 use App\Models\TerminalLink;
+use App\Models\User;
 use App\Services\Billing\Entitlements;
 
 class TerminalDelivery
@@ -27,6 +28,18 @@ class TerminalDelivery
             ->orderByRaw("CASE kind WHEN 'close' THEN 0 WHEN 'amend' THEN 1 ELSE 2 END")->orderBy('id')->first();
         if (! $command) {
             return null;
+        }
+        if ($command->kind === 'open') {
+            $owner = User::findOrFail($link->user_id);
+            if ($owner->copy_paused || $owner->admin_copy_paused) {
+                $reason = $owner->admin_copy_paused ? 'admin_copy_pause' : 'global_pause';
+                $command->update(['status' => 'cancelled', 'finished_at' => now(), 'error_code' => $reason]);
+                $command->copy->update(['status' => 'ignored']);
+                AuditEntry::create(['user_id' => $link->user_id, 'action' => 'terminal.copy_ignored',
+                    'context' => ['copy_id' => $command->terminal_copy_id, 'reason' => $reason]]);
+
+                return null;
+            }
         }
         if ($command->kind === 'open' && ($reason = $this->mappingRejection($command, $link))) {
             $command->update(['status' => 'cancelled', 'finished_at' => now(), 'error_code' => $reason]);

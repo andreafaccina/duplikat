@@ -32,6 +32,13 @@ class PaperAdapter implements ExecutionAdapter
             return true;
         }
         $master = TradingAccount::findOrFail($event->master_account_id);
+        if ($execution->dispatch_generation > 1 && TradeEvent::where('master_account_id', $event->master_account_id)
+            ->where('position_ref', $event->position_ref)->where('kind', 'close')->exists()) {
+            return $this->reject($execution, 'recovery_source_closed');
+        }
+        if ($owner->admin_copy_paused) {
+            return $this->reject($execution, 'admin_copy_pause');
+        }
         if ($owner->copy_paused) {
             return $this->reject($execution, 'global_pause');
         }

@@ -33,6 +33,7 @@ Base URL `/api/v1`. JSON same-origin con cookie di sessione Laravel. Non è un'A
 | PUT | `/copy-pause` | paused boolean; sospende nuove aperture |
 | POST | `/paper-events` | event_id UUID, master_account_id, position_ref, kind, symbol, side, volume_micros; 202 nuovo, 200 replay |
 | GET | `/executions?cursor=...` | Esecuzioni con evento e regola, 50 per pagina |
+| POST | `/paper-executions/{id}/retry` | generation obbligatoria; recupero controllato del solo paper fallito, 202 nuovo job / 200 replay |
 | GET | `/execution-reports` | Fonte paper/terminals/ctrader, date_from/date_to UTC, status opzionale e cursor; DTO selettivi da 50 righe |
 | GET | `/execution-reports/export` | Stessi filtri, senza cursor; CSV massimo 10.000 righe, cinque tentativi/minuto per utente |
 | GET | `/audit?cursor=...` | Audit configurazioni ed eventi accettati, 50 per pagina |
@@ -56,6 +57,9 @@ Base URL `/api/v1`. JSON same-origin con cookie di sessione Laravel. Non è un'A
 | POST | `/admin/billing-plans` | Nuovo piano mensile con prezzo/valuta/limiti/price Stripe e audit |
 | PATCH | `/admin/billing-plans/{id}` | Modifica del catalogo per nuovi acquisti; snapshot paid esistenti invariati |
 | GET | `/admin/billing-providers` | Stato attivo/configurato e capacità dei tre provider; richiede is_admin |
+| GET | `/admin/customers?q=...&cursor=...` | Solo amministratori: ricerca per prefisso nome/email e cursore da 50 |
+| GET | `/admin/customers/{id}` | Identità pubblica, conteggi, piano/quota e stato rinnovo selezionati |
+| PATCH | `/admin/customers/{id}/copy-pause` | paused, expected_version, reason; pausa amministrativa con audit, email verificata e 10 richieste/minuto |
 | PATCH | `/admin/billing-providers/{code}` | enabled boolean per stripe/paypal/bancasella; audit e nessuna credenziale nel payload |
 
 `symbol_mappings` sostituisce l'intera configurazione esplicita, per esempio `{"EURUSD":{"master":"EURUSD.m","follower":"EURUSD.a"}}`. Le chiavi ammesse sono EURUSD/GBPUSD, indipendenti dal filtro `symbols`; mantenere le chiavi inattive che si vogliono conservare. Campo omesso in PATCH conserva il mapping; `{}` lo azzera; null non è un input valido. Le coppie identità vengono normalizzate a default/null. Supporta due `terminal_demo` oppure due `ctrader_demo` HEDGED della stessa autorizzazione OAuth; paper e coppie miste rifiutano mapping non vuoti. Valute dei metadata devono provare la stessa famiglia per gli alias, con contratto e digits coincidenti. In cTrader ciò richiede `base_currency`/`quote_currency` esatte su entrambi i conti, `digits` uguali tra 0 e 10 e `lot_size` positivo e uguale. I nomi sono esatti, case-sensitive, max40 caratteri ASCII `[A-Za-z0-9_.#-]` e iniziano con la famiglia selezionata. Non sono ammessi mapping incrociati EURUSD→GBPUSD né inferenze automatiche di suffissi.
@@ -129,6 +133,16 @@ Le rotte del workspace nel gruppo protetto richiedono sessione autenticata e ver
 Per il replay riusare lo stesso UUID e payload. Per chiudere: nuovo UUID, `kind=close`, stesso master/position_ref/symbol/side/volume dell'apertura master. Solo chiusure complete. Invarianti: una apertura e una chiusura per posizione master; una esecuzione per evento/regola; un follower ha al massimo un master; niente catene e cicli.
 
 Il worker usa la configurazione corrente al momento dell'elaborazione. I destinatari sono fissati all'ingestione dell'apertura; una chiusura usa i destinatari originali e il volume follower aperto. Cambiare moltiplicatore dopo l'apertura non cambia il volume da chiudere. La UI espone il volume originale master per chiudere senza inversioni del rapporto o arrotondamenti.
+
+## Clienti e recupero paper
+
+Le rotte /admin/customers richiedono is_admin; la mutazione richiede inoltre email verificata e sessione corrente. q è un prefisso letterale di nome/email, da 2 a 120 caratteri se presente: %, _ e ! vengono trattati come testo. La lista contiene data, next_cursor e q; ogni riga ha id/name/email, email_verified, is_admin, mfa_enabled, copy_paused, admin_copy_paused, admin_copy_pause_version, created_at UTC e counts(accounts/rules_enabled). Il dettaglio restituisce customer, counts(accounts/rules_enabled/terminal_links/ctrader_connections), plan(code/name/max_copy_pairs), quota e renewal nei formati pubblici esistenti. Non seleziona credenziali o payload sessione.
+
+PATCH copy-pause accetta paused boolean, expected_version intero 0..4294967294 e reason da 3 a 300 caratteri, obbligatorio per la sospensione. Risposta customer/changed/replayed. Amministratore e destinatario vengono bloccati per ID crescente; ruolo, email e versione della sessione sono ricontrollati sotto lock. Cambia soltanto admin_copy_paused e incrementa la sua versione, con audit sul cliente. Una richiesta già applicata viene riconosciuta dalla versione immediatamente successiva e non duplica l'audit; altri conflitti rispondono 409. La pausa personale resta indipendente. Le letture sono private/no-store; non è disponibile un endpoint per cambiare ruoli o impersonare utenti.
+
+POST /paper-executions/{id}/retry richiede generation intera 1..4294967294 e consente cinque richieste/minuto. Sotto owner lock accetta solo failed con reason=queue_attempts_exhausted e contesto paper coerente. Incrementa dispatch_generation, ripristina pending e accoda il job database/copy con audit nello stesso commit. Risposta {execution:{id,status,reason,dispatch_generation},replayed}; 202 per nuova accodatura, 200 per richiesta precedente riconosciuta, 409 per stato/generazione non più recuperabile e 404 per risorsa altrui. Il worker rivaluta impostazioni, rischio e quota del mese corrente. ID e created_at restano originali: i report filtrano la data di creazione, mentre la quota usa il mese UTC della nuova elaborazione.
+
+Non si recuperano aperture già chiuse sul master, posizioni duplicate o utilizzi quota incoerenti. La chiusura richiede l'apertura originale simulata e la posizione ancora aperta con binding coerente. Vecchi job e callback ignorano generazioni diverse; payload legacy senza generation valgono 1. Il worker ricontrolla una chiusura master arrivata dopo l'accodamento delle sole aperture recuperate. Le azioni non inviano richieste broker e non costituiscono un retry delle esecuzioni demo.
 
 ## Stato dei rinnovi
 

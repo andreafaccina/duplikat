@@ -194,7 +194,7 @@ class DemoCopier
                 throw new RuntimeException('ctrader_demo_scope_mismatch');
             }
             if ($kind === 'open') {
-                $reason = $owner->copy_paused ? 'global_pause' : (! $currentRule->enabled ? 'rule_disabled' : null);
+                $reason = $owner->admin_copy_paused ? 'admin_copy_pause' : ($owner->copy_paused ? 'global_pause' : (! $currentRule->enabled ? 'rule_disabled' : null));
                 if ($currentFollower->status !== 'active' || $master->status !== 'active') {
                     $reason = 'account_paused';
                 }
