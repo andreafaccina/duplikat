@@ -12,7 +12,8 @@ use App\Services\Billing\Entitlements;
 
 class PaperAdapter implements ExecutionAdapter
 {
-    public function __construct(private Entitlements $entitlements, private OpeningPolicy $openingPolicy, private PositionLimit $positionLimit) {}
+    public function __construct(private Entitlements $entitlements, private OpeningPolicy $openingPolicy, private PositionLimit $positionLimit,
+        private SymbolExposureLimit $symbolExposureLimit) {}
 
     public function execute(CopyExecution $execution, TradeEvent $event, CopyRule $rule, TradingAccount $follower, User $owner): bool
     {
@@ -79,6 +80,23 @@ class PaperAdapter implements ExecutionAdapter
         $exposure = PaperPosition::where('follower_account_id', $follower->id)->where('status', 'open')->sum('volume_micros');
         if ($exposure + $volume > $follower->max_exposure_micros) {
             return $this->reject($execution, 'max_exposure_exceeded');
+        }
+        if ($reason = $this->symbolExposureLimit->rejection($follower, $volume, function (int $budget) use ($follower, $event): int {
+            $exposure = 0;
+            $positions = PaperPosition::where('user_id', $follower->user_id)->where('follower_account_id', $follower->id)->where('status', 'open')
+                ->where('symbol', $event->symbol)->cursor(['symbol', 'volume_micros']);
+            foreach ($positions as $position) {
+                if ($position->symbol === $event->symbol) {
+                    $exposure += $position->volume_micros;
+                    if ($exposure > $budget) {
+                        break;
+                    }
+                }
+            }
+
+            return $exposure;
+        })) {
+            return $this->reject($execution, $reason);
         }
         $reference = 'paper:execution:'.$execution->id;
         if ($reason = $this->entitlements->reserve($owner->id, $rule->id, $reference)) {

@@ -13,6 +13,7 @@ use App\Models\User;
 use App\Services\Billing\Entitlements;
 use App\Trading\OpeningPolicy;
 use App\Trading\PositionLimit;
+use App\Trading\SymbolExposureLimit;
 use Brick\Math\BigInteger;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
@@ -22,7 +23,7 @@ use Throwable;
 class DemoCopier
 {
     public function __construct(private ConnectionLease $leases, private Entitlements $entitlements, private CTraderSymbolMapping $mapping, private OpeningPolicy $openingPolicy,
-        private PositionLimit $positionLimit, private CTraderPositionLimit $positionCount) {}
+        private PositionLimit $positionLimit, private CTraderPositionLimit $positionCount, private SymbolExposureLimit $symbolExposureLimit) {}
 
     /** Authoritative snapshots, not replayed old execution events, drive the copier. */
     public function cycle(CTraderConnection $connection, DemoClientContract $client, string $token, string $leaseOwner): void
@@ -333,10 +334,22 @@ class DemoCopier
             if (! $positionSymbol || $positionSymbol->lot_size < 1) {
                 return 'exposure_symbol_unknown';
             }
-            $exposure += BigInteger::of($position['tradeData']['volume'])->multipliedBy(1000000)->quotient($positionSymbol->lot_size)->toInt();
+            $positionMicros = BigInteger::of($position['tradeData']['volume'])->multipliedBy(1000000)->quotient($positionSymbol->lot_size)->toInt();
+            $exposure += $positionMicros;
         }
 
-        return $exposure > $follower->max_exposure_micros ? 'max_exposure_exceeded' : null;
+        return $exposure > $follower->max_exposure_micros ? 'max_exposure_exceeded'
+            : $this->symbolExposureLimit->rejection($follower, 0, function (int $budget) use ($volume, $positions, $symbol): int {
+                $symbolExposure = BigInteger::of($volume);
+                foreach ($positions as $position) {
+                    if ((string) $position['tradeData']['symbolId'] === (string) $symbol->broker_symbol_id) {
+                        $symbolExposure = $symbolExposure->plus($position['tradeData']['volume']);
+                    }
+                }
+
+                // Return a threshold result, not converted exposure: native units preserve fractional micro-lots.
+                return $symbolExposure->multipliedBy(1000000)->isGreaterThan(BigInteger::of($budget)->multipliedBy($symbol->lot_size)) ? $budget + 1 : 0;
+            });
     }
 
     private function reconcileUncertain(CTraderConnection $connection, array $snapshots, DemoClientContract $client, string $leaseOwner): void

@@ -98,6 +98,34 @@ class MySqlCopyConcurrencyTest extends TestCase
         $this->assertDatabaseHas('billing_usage_periods', ['user_id' => $owner->id, 'consumed_count' => 1, 'reserved_count' => 0]);
     }
 
+    public function test_parallel_buy_and_sell_openings_cannot_exceed_one_symbol_exposure(): void
+    {
+        [$owner, $first, $second] = $this->paperExecutions(null, 100000);
+
+        $results = $this->contend($owner->id, 'paper', $first->id, $second->id);
+
+        $this->assertSame(['rejected', 'simulated'], $this->statuses($results));
+        $this->assertDatabaseCount('paper_positions', 1);
+        $this->assertDatabaseHas('paper_positions', ['symbol' => 'EURUSD', 'volume_micros' => 100000]);
+        $this->assertDatabaseHas('copy_executions', ['status' => 'rejected', 'reason' => 'max_symbol_exposure_exceeded']);
+        $this->assertDatabaseCount('billing_usages', 1);
+        $this->assertDatabaseHas('billing_usage_periods', ['user_id' => $owner->id, 'consumed_count' => 1, 'reserved_count' => 0]);
+    }
+
+    public function test_parallel_openings_on_different_symbols_have_independent_exposure_budgets(): void
+    {
+        [$owner, $first, $second] = $this->paperExecutions(null, 100000, true);
+
+        $results = $this->contend($owner->id, 'paper', $first->id, $second->id);
+
+        $this->assertSame(['simulated', 'simulated'], $this->statuses($results));
+        $this->assertDatabaseCount('paper_positions', 2);
+        $this->assertDatabaseHas('paper_positions', ['symbol' => 'EURUSD', 'volume_micros' => 100000]);
+        $this->assertDatabaseHas('paper_positions', ['symbol' => 'GBPUSD', 'volume_micros' => 100000]);
+        $this->assertDatabaseCount('billing_usages', 2);
+        $this->assertDatabaseHas('billing_usage_periods', ['user_id' => $owner->id, 'consumed_count' => 2, 'reserved_count' => 0]);
+    }
+
     public function test_parallel_identical_export_requests_commit_one_job_and_one_audit(): void
     {
         $owner = User::factory()->create();
@@ -185,16 +213,17 @@ class MySqlCopyConcurrencyTest extends TestCase
     }
 
     /** @return array{User, CopyExecution, CopyExecution} */
-    private function paperExecutions(?int $cap): array
+    private function paperExecutions(?int $cap, ?int $symbolCap = null, bool $separateSymbols = false): array
     {
         $owner = User::factory()->create();
         $master = TradingAccount::create(['user_id' => $owner->id, 'name' => 'Master', 'platform' => 'paper', 'broker' => 'Paper', 'login' => 'master'])->refresh();
-        $follower = TradingAccount::create(['user_id' => $owner->id, 'name' => 'Follower', 'platform' => 'paper', 'broker' => 'Paper', 'login' => 'follower', 'max_open_positions' => $cap])->refresh();
-        CopyRule::create(['user_id' => $owner->id, 'master_account_id' => $master->id, 'follower_account_id' => $follower->id, 'symbols' => ['EURUSD']]);
+        $follower = TradingAccount::create(['user_id' => $owner->id, 'name' => 'Follower', 'platform' => 'paper', 'broker' => 'Paper', 'login' => 'follower', 'max_open_positions' => $cap, 'max_symbol_exposure_micros' => $symbolCap])->refresh();
+        CopyRule::create(['user_id' => $owner->id, 'master_account_id' => $master->id, 'follower_account_id' => $follower->id, 'symbols' => $separateSymbols ? ['EURUSD', 'GBPUSD'] : ['EURUSD']]);
         $executions = [];
         foreach (['left', 'right'] as $reference) {
             [$event] = app(EventIngestor::class)->ingest($owner->id, ['event_id' => (string) Str::uuid(), 'master_account_id' => $master->id,
-                'position_ref' => $reference, 'kind' => 'open', 'symbol' => 'EURUSD', 'side' => 'buy', 'volume_micros' => 100000]);
+                'position_ref' => $reference, 'kind' => 'open', 'symbol' => $separateSymbols && $reference === 'right' ? 'GBPUSD' : 'EURUSD',
+                'side' => $symbolCap !== null && $reference === 'right' ? 'sell' : 'buy', 'volume_micros' => 100000]);
             $executions[] = CopyExecution::where('trade_event_id', $event->id)->sole();
         }
 

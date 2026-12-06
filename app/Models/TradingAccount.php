@@ -12,6 +12,6 @@ class TradingAccount extends Model
 
     protected function casts(): array
     {
-        return ['max_open_positions' => 'integer', 'config_version' => 'integer'];
+        return ['max_open_positions' => 'integer', 'max_symbol_exposure_micros' => 'integer', 'config_version' => 'integer'];
     }
 }

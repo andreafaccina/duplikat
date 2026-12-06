@@ -9,12 +9,14 @@ use App\Models\User;
 use App\Services\Billing\Entitlements;
 use App\Trading\OpeningPolicy;
 use App\Trading\PositionLimit;
+use App\Trading\SymbolExposureLimit;
 use Brick\Math\BigInteger;
 
 class TerminalDelivery
 {
     public function __construct(private Entitlements $entitlements, private TerminalSymbolMapping $mapping, private OpeningPolicy $openingPolicy,
-        private PositionLimit $positionLimit, private TerminalPositionLimit $positionCount) {}
+        private PositionLimit $positionLimit, private TerminalPositionLimit $positionCount, private SymbolExposureLimit $symbolExposureLimit,
+        private TerminalSymbolExposure $symbolExposure) {}
 
     /** Caller holds the owner and link row locks; dispatch is committed before the command leaves Laravel. */
     public function claim(TerminalLink $link): ?string
@@ -111,7 +113,8 @@ class TerminalDelivery
             return 'max_exposure_exceeded';
         }
 
-        return null;
+        return $this->symbolExposureLimit->rejection($follower->account, $volume,
+            fn (int $budget): int => $this->symbolExposure->occupied($follower, $target, $copy->id, $budget));
     }
 
     /** @return array<string, string> */

@@ -63,8 +63,10 @@ class TradingController extends Controller
             'max_order_micros' => 'required|integer|min:10000|max:100000000',
             'max_exposure_micros' => 'required|integer|min:10000|max:1000000000|gte:max_order_micros',
             ...$this->positionLimitRules(),
+            ...$this->symbolExposureRules(),
         ]);
         $data['max_open_positions'] = isset($data['max_open_positions']) ? (int) $data['max_open_positions'] : null;
+        $data['max_symbol_exposure_micros'] = isset($data['max_symbol_exposure_micros']) ? (int) $data['max_symbol_exposure_micros'] : null;
         $account = $this->mutate($r, function () use ($r, $data) {
             if (TradingAccount::where('user_id', $r->user()->id)->count() >= 100) {
                 $this->invalid('Limite MVP: 100 conti per utente.');
@@ -74,7 +76,8 @@ class TradingController extends Controller
             }
             $account = TradingAccount::create([...$data, 'user_id' => $r->user()->id]);
             $account->refresh();
-            $this->audit($r, 'account.created', ['account_id' => $account->id, 'max_open_positions' => $data['max_open_positions']]);
+            $this->audit($r, 'account.created', ['account_id' => $account->id, 'max_open_positions' => $data['max_open_positions'],
+                'max_symbol_exposure_micros' => $data['max_symbol_exposure_micros']]);
 
             return $account;
         });
@@ -89,12 +92,16 @@ class TradingController extends Controller
             'max_order_micros' => 'sometimes|required|integer|min:10000|max:100000000',
             'max_exposure_micros' => 'sometimes|required|integer|min:10000|max:1000000000',
             ...$this->positionLimitRules(),
+            ...$this->symbolExposureRules(),
             ...$this->expectedVersionRules(),
         ]);
         $expectedVersion = isset($data['expected_version']) ? (int) $data['expected_version'] : null;
         unset($data['expected_version']);
         if (array_key_exists('max_open_positions', $data) && $data['max_open_positions'] !== null) {
             $data['max_open_positions'] = (int) $data['max_open_positions'];
+        }
+        if (array_key_exists('max_symbol_exposure_micros', $data) && $data['max_symbol_exposure_micros'] !== null) {
+            $data['max_symbol_exposure_micros'] = (int) $data['max_symbol_exposure_micros'];
         }
 
         return $this->mutate($r, function () use ($r, $id, $data, $expectedVersion) {
@@ -287,6 +294,17 @@ class TradingController extends Controller
             function (string $attribute, mixed $value, \Closure $fail): void {
                 if (is_bool($value) || is_float($value)) {
                     $fail('Il limite delle posizioni deve essere un numero intero da 1 a 200.');
+                }
+            }]];
+    }
+
+    /** @return array<string, mixed> */
+    private function symbolExposureRules(): array
+    {
+        return ['max_symbol_exposure_micros' => ['bail', 'sometimes', 'nullable', 'integer', 'min:10000', 'max:1000000000',
+            function (string $attribute, mixed $value, \Closure $fail): void {
+                if (is_bool($value) || is_float($value)) {
+                    $fail('Il limite per simbolo deve essere un numero intero di micro-lotti da 10000 a 1000000000.');
                 }
             }]];
     }

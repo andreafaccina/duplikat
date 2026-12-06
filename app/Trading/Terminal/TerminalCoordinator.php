@@ -11,6 +11,7 @@ use App\Models\User;
 use App\Services\Billing\Entitlements;
 use App\Trading\OpeningPolicy;
 use App\Trading\PositionLimit;
+use App\Trading\SymbolExposureLimit;
 use Brick\Math\BigDecimal;
 use Brick\Math\BigInteger;
 use Illuminate\Support\Str;
@@ -18,7 +19,8 @@ use Illuminate\Support\Str;
 class TerminalCoordinator
 {
     public function __construct(private Entitlements $entitlements, private TerminalSymbolMapping $mapping, private OpeningPolicy $openingPolicy,
-        private PositionLimit $positionLimit, private TerminalPositionLimit $positionCount) {}
+        private PositionLimit $positionLimit, private TerminalPositionLimit $positionCount, private SymbolExposureLimit $symbolExposureLimit,
+        private TerminalSymbolExposure $symbolExposure) {}
 
     /** @var list<int> */
     private array $plannedCommands = [];
@@ -132,6 +134,12 @@ class TerminalCoordinator
                     ->sum('requested_volume_micros');
                 if (collect($follower->snapshot->positions)->sum('volume_micros') + $reserved + $volume > $follower->account->max_exposure_micros) {
                     $this->ignore($copy, 'max_exposure_exceeded');
+
+                    continue;
+                }
+                if ($reason = $this->symbolExposureLimit->rejection($follower->account, $volume,
+                    fn (int $budget): int => $this->symbolExposure->occupied($follower, $this->mapping->target($copy), $copy->id, $budget, $this->plannedCommands))) {
+                    $this->ignore($copy, $reason);
 
                     continue;
                 }

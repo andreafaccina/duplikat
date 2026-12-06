@@ -10,6 +10,7 @@ Questa lista descrive lo stato e le evoluzioni previste. Sono implementati il mo
 | Implementato per MT4/MT5 e cTrader demo, da estendere | Mapping simboli | Alias espliciti EURUSD/GBPUSD, valute/specs verificate e identità congelata; restano altri strumenti, conversioni e collaudo broker |
 | Essenziale | Gestione rischio | Dimensionamento per equity/rischio, margine, esposizione, limiti monetari e controlli su prezzi ed eventi obsoleti |
 | Implementato nei tre motori, da collaudare sui broker | Posizioni contemporanee | Limite opzionale per follower, conteggio prudente di posizioni rilevate/manuali e aperture in volo; chiusure e protezioni consentite |
+| Implementato nei tre motori, da collaudare sui broker | Esposizione per simbolo | Limite opzionale lordo per esatto strumento follower, BUY/SELL sommati, snapshot e aperture in lavorazione, ricontrollo prima della consegna |
 | Implementato nei tre motori, da collaudare sui broker | Dimensionamento volumi | Moltiplicatore oppure lotto fisso follower, step e limiti conservati, chiusure sui volumi iniziali |
 | Implementato nei tre motori, da collaudare sui broker | Filtri nuove aperture | Direzioni BUY/SELL e fino a 28 fasce settimanali UTC per regola, ricontrollo prima della consegna; chiusure e protezioni sempre consentite |
 | Implementato, da collaudare la consegna email | Sicurezza utenti | Recupero password, verifica email, MFA TOTP e recovery code, revoca sessioni; segreti cifrati e notifiche su coda separata |
@@ -21,6 +22,7 @@ Questa lista descrive lo stato e le evoluzioni previste. Sono implementati il mo
 | Implementato per conti e regole | Modifiche concorrenti delle impostazioni | Versione della configurazione, conflitto sulle letture obsolete e ricarica esplicita della bozza; i client API legacy devono inviare expected_version per attivare la protezione |
 | Implementato per impostazioni portabili | Modelli personali | Fino a 20 modelli per utente, con dimensionamento/simboli/filtri; applicazione esplicita alla bozza, conti e mapping esclusi, nessuna attivazione automatica |
 | Report ed export asincrono implementati, da estendere | Reporting e configurazioni avanzate | Filtri fonte/data/stato/conto/regola/simbolo, CSV immediato e privato in background; direzioni/fasce UTC nelle regole; restano risultati economici dai fill broker, gruppi e collaudo carico/storage condiviso |
+| Implementato sui dati locali | Storico contestuale e riepilogo coppia | Accesso ai report da conti/regole con mese UTC e filtri coerenti; limiti e pause visibili nel pannello regola |
 
 ## Piani e pagamenti: requisiti richiesti
 

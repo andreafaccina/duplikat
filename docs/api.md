@@ -153,6 +153,12 @@ GET /setup-guide accetta source=paper|terminals|ctrader, default paper; un valor
 
 Il servizio usa soltanto dati del proprietario, conti distinti compatibili, binding dei collegamenti e regole con entrambi i genitori coerenti. I terminali richiedono heartbeat/lease e snapshot locale recente, non futuro, continuo e connesso; cTrader usa autorizzazione non revocata, token non nulli, lease/heartbeat e scadenza accesso validi. Una prima conferma storica richiede open simulated/filled con genitori coerenti del motore; revoche o pause correnti non cancellano quel fatto storico. Il DTO non contiene identità utente, login broker, token, segreti MFA, payload di snapshot o URL esterni. Le azioni sono codici di pagine interne, senza mutazioni automatiche. configured riguarda soltanto la checklist locale, non una garanzia di operatività del broker.
 
+## Esposizione per singolo simbolo follower
+
+POST `/accounts` e PATCH `/accounts/{id}` accettano `max_symbol_exposure_micros`, intero da `10000` a `1000000000` oppure null. Il valore è in micro-lotti (un lotto = 1000000); omissione in PATCH conserva il limite e null lo rimuove. Il campo viene restituito come intero/null nei DTO del conto. Sono rifiutati booleani, numeri in virgola mobile, zero e valori fuori intervallo. Restano applicabili il controllo di proprietà, `expected_version`, l'audit e il confronto tra massimo per ordine ed esposizione totale.
+
+Il limite riguarda l'esposizione lorda per lo strumento esatto del follower: simbolo paper, nome target MT4/MT5 oppure identificativo broker cTrader. BUY e SELL si sommano; altri simboli hanno budget separati. Posizioni rilevate e aperture in lavorazione vengono conteggiate secondo gli invarianti del motore, conservando i blocchi sugli esiti incerti. I motivi sono `max_symbol_exposure_exceeded` e `symbol_exposure_limit_invalid`. Un limite non valido blocca le nuove aperture. Chiusure, riduzioni e protezioni restano disponibili anche se il valore è stato abbassato sotto l'esposizione già presente.
+
 ## Limite di posizioni del conto follower
 
 POST /accounts e PATCH /accounts/{id} accettano max_open_positions nullable, intero da 1 a 200; null rimuove il limite aggiuntivo e campo omesso in PATCH conserva il valore. Stringhe intere sono normalizzate; booleani, float JSON e valori fuori limite producono 422 sul campo. Il valore viene restituito nei conti e nell'overview; creazione/modifiche sono registrate nell'audit. Lo stesso endpoint modifica i conti paper e demo di proprietà dell'utente.
