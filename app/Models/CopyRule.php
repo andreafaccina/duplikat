@@ -6,11 +6,13 @@ use Illuminate\Database\Eloquent\Model;
 
 class CopyRule extends Model
 {
-    protected $guarded = ['id'];
+    protected $guarded = ['id', 'config_version'];
+
+    protected $attributes = ['config_version' => 0];
 
     protected function casts(): array
     {
-        return ['symbols' => 'array', 'symbol_mappings' => 'array', 'opening_policy' => 'array', 'fixed_volume_micros' => 'integer', 'enabled' => 'boolean'];
+        return ['symbols' => 'array', 'symbol_mappings' => 'array', 'opening_policy' => 'array', 'fixed_volume_micros' => 'integer', 'enabled' => 'boolean', 'config_version' => 'integer'];
     }
 
     public function hasValidVolumeSizing(): bool

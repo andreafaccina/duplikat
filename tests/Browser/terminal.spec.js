@@ -1,6 +1,6 @@
 import { test, expect } from '@playwright/test';
 
-const makeAccount = (id, name, mode, platform = 'mt5') => ({ id, name, mode, platform, login: String(10000 + id), broker: mode === 'paper' ? 'Paper' : 'Broker-Demo', status: 'active', currency: 'EUR', account_type: 'HEDGED', ctrader_connection_id: mode === 'ctrader_demo' ? 100 : null, max_order_micros: 1000000, max_exposure_micros: 5000000 });
+const makeAccount = (id, name, mode, platform = 'mt5') => ({ id, config_version: 0, name, mode, platform, login: String(10000 + id), broker: mode === 'paper' ? 'Paper' : 'Broker-Demo', status: 'active', currency: 'EUR', account_type: 'HEDGED', ctrader_connection_id: mode === 'ctrader_demo' ? 100 : null, max_order_micros: 1000000, max_exposure_micros: 5000000 });
 const initialAccounts = () => [makeAccount(1, 'Paper master', 'paper'), makeAccount(2, 'Paper follower', 'paper'), makeAccount(3, 'cTrader master', 'ctrader_demo', 'ctrader'), makeAccount(4, 'cTrader follower', 'ctrader_demo', 'ctrader'), makeAccount(5, 'Terminal master', 'terminal_demo', 'mt4'), makeAccount(6, 'Terminal follower', 'terminal_demo', 'mt5'), makeAccount(7, 'Pending terminal', 'terminal_pending', 'mt5')];
 const makeLink = (account, status = 'online', lastSeen = null) => ({ id: account.id, trading_account_id: account.id, platform: account.platform, login: account.login, server: 'Broker-Demo', status, last_seen_at: lastSeen, account });
 const fakeToken = 'dt_fake_one_time_agent_token_not_a_broker_password';

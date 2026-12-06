@@ -1,6 +1,6 @@
 import { test, expect } from '@playwright/test';
 
-const account = changes => ({ id: 2, name: 'Follower demo', platform: 'mt5', broker: 'Demo', login: '200', mode: 'terminal_demo', status: 'active', max_order_micros: 1000000, max_exposure_micros: 5000000, ...changes });
+const account = changes => ({ id: 2, config_version: 0, name: 'Follower demo', platform: 'mt5', broker: 'Demo', login: '200', mode: 'terminal_demo', status: 'active', max_order_micros: 1000000, max_exposure_micros: 5000000, ...changes });
 
 async function mockAccounts(page, options = {}) {
     let accounts = options.accounts || [];
@@ -35,7 +35,7 @@ test('a position cap round trips while ordinary updates preserve it and clearing
     await dialog.getByLabel('Massimo per ordine (lotti)', { exact: true }).fill('0.5');
     await dialog.getByRole('button', { name: 'Salva conto', exact: true }).click();
     await expect(dialog).not.toBeVisible();
-    expect(calls[0]).toEqual({ method: 'PATCH', body: { max_order_micros: 500000, max_exposure_micros: 5000000 } });
+    expect(calls[0]).toEqual({ method: 'PATCH', body: { max_order_micros: 500000, max_exposure_micros: 5000000, expected_version: 0 } });
     await page.getByRole('button', { name: 'Limiti', exact: true }).click();
     await dialog.getByLabel('Massimo posizioni contemporanee', { exact: true }).fill('200');
     await dialog.getByRole('button', { name: 'Salva conto', exact: true }).click();

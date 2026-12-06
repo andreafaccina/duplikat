@@ -32,7 +32,7 @@ class CTraderWorkTest extends TestCase
 
             return [];
         };
-        Sleep::fake();
+        $this->fakeSleepWithRetryLimit();
         $this->mock(DemoClientFactory::class)->shouldReceive('make')->once()->andReturn($broker);
 
         $this->artisan('ctrader:work', ['connection' => $connection->id, '--reconcile-interval' => 30])->assertFailed();
@@ -59,7 +59,7 @@ class CTraderWorkTest extends TestCase
             return [];
         };
         config(['ctrader.reconcile_interval_seconds' => 15]);
-        Sleep::fake();
+        $this->fakeSleepWithRetryLimit();
         $this->mock(DemoClientFactory::class)->shouldReceive('make')->once()->andReturn($broker);
 
         $this->artisan('ctrader:work', ['connection' => $connection->id])->assertFailed();
@@ -81,7 +81,7 @@ class CTraderWorkTest extends TestCase
 
             return [];
         };
-        Sleep::fake();
+        $this->fakeSleepWithRetryLimit(2);
         $this->mock(DemoClientFactory::class)->shouldReceive('make')->twice()->andReturn($first, $second);
 
         $this->artisan('ctrader:work', ['connection' => $connection->id])->assertFailed();
@@ -93,6 +93,17 @@ class CTraderWorkTest extends TestCase
         $this->assertDatabaseHas('ctrader_commands', ['status' => 'filled']);
         $this->assertNull($connection->fresh()->lease_owner);
         Sleep::assertSleptTimes(1);
+    }
+
+    private function fakeSleepWithRetryLimit(int $allowedRetries = 0): void
+    {
+        Sleep::fake();
+        $retries = 0;
+        Sleep::whenFakingSleep(static function () use (&$retries, $allowedRetries): void {
+            if (++$retries > $allowedRetries) {
+                throw new RuntimeException('The worker exceeded the expected reconnect attempts before the test event.');
+            }
+        });
     }
 
     /** @return array{CTraderConnection, WorkerEventBroker, ClockedCTraderWorker} */

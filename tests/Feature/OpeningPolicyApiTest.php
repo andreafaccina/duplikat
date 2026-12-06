@@ -27,9 +27,10 @@ class OpeningPolicyApiTest extends TestCase
         $response = $this->actingAs($owner)->postJson('/api/v1/rules', [...$this->body($master, $follower), 'opening_policy' => $policy])->assertCreated();
 
         $response->assertJsonPath('opening_policy', $expected);
-        $this->assertSame($expected, CopyRule::findOrFail($response->json('id'))->opening_policy);
-        $this->getJson('/api/v1/overview')->assertOk()->assertJsonPath('rules.0.opening_policy', $expected);
-        $this->assertSame($expected, AuditEntry::where('action', 'rule.created')->sole()->context['opening_policy']);
+        $this->assertSameJsonObject($expected, CopyRule::findOrFail($response->json('id'))->opening_policy);
+        $overview = $this->getJson('/api/v1/overview')->assertOk();
+        $this->assertSameJsonObject($expected, $overview->json('rules.0.opening_policy'));
+        $this->assertSameJsonObject($expected, AuditEntry::where('action', 'rule.created')->sole()->context['opening_policy']);
     }
 
     public function test_omitting_the_policy_preserves_it_and_explicit_null_removes_it_with_an_audit(): void

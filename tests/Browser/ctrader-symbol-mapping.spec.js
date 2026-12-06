@@ -1,6 +1,6 @@
 import { test, expect } from '@playwright/test';
 
-const account = (id, name, connection = 10) => ({ id, name, mode: 'ctrader_demo', platform: 'ctrader', broker: 'Demo broker', login: String(id), broker_account_id: String(1000 + id), ctrader_connection_id: connection, status: 'active', currency: 'EUR', account_type: 'HEDGED', max_order_micros: 1000000, max_exposure_micros: 5000000 });
+const account = (id, name, connection = 10) => ({ id, config_version: 0, name, mode: 'ctrader_demo', platform: 'ctrader', broker: 'Demo broker', login: String(id), broker_account_id: String(1000 + id), ctrader_connection_id: connection, status: 'active', currency: 'EUR', account_type: 'HEDGED', max_order_micros: 1000000, max_exposure_micros: 5000000 });
 const accounts = [account(1, 'cTrader master'), account(2, 'cTrader follower'), account(3, 'Other authorization follower', 20)];
 const spec = (name, base = 'EUR', changes = {}) => ({ name, base_currency: base, quote_currency: 'USD', contract_size: '100000', digits: 5, ...changes });
 const mappingOptions = (changes = {}) => ({ supported: true, mapping_locked: false, symbols: [
@@ -23,7 +23,7 @@ async function mockApi(page, options = {}) {
         if (path === '/api/v1/rules' || /^\/api\/v1\/rules\/\d+$/.test(path)) {
             const body = request.postDataJSON();
             calls.saves.push({ method: request.method(), body });
-            if (request.method() === 'POST') rules = [...rules, { id: 11, enabled: true, ...body }];
+            if (request.method() === 'POST') rules = [...rules, { id: 11, config_version: 0, enabled: true, ...body }];
             else rules = rules.map(rule => rule.id === Number(path.split('/').pop()) ? { ...rule, ...body } : rule);
             return route.fulfill({ status: request.method() === 'POST' ? 201 : 200, json: rules.at(-1) });
         }
@@ -87,7 +87,7 @@ test('accounts from another cTrader authorization cannot be chosen as a follower
 });
 
 test('active cTrader copies keep mapping fields locked while allowing multiplier and filter updates', async ({ page }) => {
-    const rule = { id: 11, master_account_id: 1, follower_account_id: 2, enabled: true, multiplier_bps: 10000, symbols: ['EURUSD', 'GBPUSD'], symbol_mappings: { EURUSD: { master: 'EURUSD.m', follower: 'EURUSD.a' } } };
+    const rule = { id: 11, config_version: 0, master_account_id: 1, follower_account_id: 2, enabled: true, multiplier_bps: 10000, symbols: ['EURUSD', 'GBPUSD'], symbol_mappings: { EURUSD: { master: 'EURUSD.m', follower: 'EURUSD.a' } } };
     const calls = await mockApi(page, { rules: [rule], discovery: () => mappingOptions({ mapping_locked: true }) });
     await page.goto('/');
     await page.getByRole('button', { name: 'Impostazioni copia', exact: true }).click();
@@ -98,7 +98,7 @@ test('active cTrader copies keep mapping fields locked while allowing multiplier
     await page.getByRole('checkbox', { name: 'GBPUSD', exact: true }).uncheck();
     await page.getByRole('button', { name: 'Salva impostazioni', exact: true }).click();
     await expect(page.getByRole('dialog')).not.toBeVisible();
-    expect(calls.saves[0]).toEqual({ method: 'PATCH', body: { multiplier_bps: 20000, symbols: ['EURUSD'] } });
+    expect(calls.saves[0]).toEqual({ method: 'PATCH', body: { multiplier_bps: 20000, symbols: ['EURUSD'], expected_version: 0 } });
 });
 
 test('an alias with missing currency proof cannot be saved even if its name and contract match', async ({ page }) => {

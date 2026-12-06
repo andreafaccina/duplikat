@@ -9,6 +9,42 @@ const ctraderLoaded = ref(false);
 const terminals = ref({ configured: true, links: [], copies: [], commands: [] });
 const terminalsLoaded = ref(false), terminalToken = ref('');
 const monitoring = ref(null), monitoringFailed = ref(false);
+const setupSource = ref('paper'), setupGuide = ref(null), setupLoading = ref(false), setupError = ref('');
+let setupRequestVersion = 0, setupSessionVersion = 0;
+const setupStepLabels = {
+    email_verified: { title: 'Conferma la tua email', description: 'La verifica dell’indirizzo è richiesta per collegare i conti demo.' },
+    two_factor: { title: 'Proteggi l’accesso con la verifica a due fattori', description: 'Aggiungi un secondo fattore e conserva privatamente i codici di recupero.' },
+    connection: { title: 'Verifica i collegamenti demo', description: 'Controlla gli aggiornamenti recenti dei collegamenti associati al percorso.' },
+    account_pair: { title: 'Prepara master e follower', description: 'Servono due conti distinti e compatibili, entrambi appartenenti al tuo account.' },
+    enabled_rule: { title: 'Configura una regola di copia', description: 'Collega master e follower e scegli dimensionamento, simboli e limiti.' },
+    copying_enabled: { title: 'Controlla le sospensioni delle aperture', description: 'Verifica le pause personali, amministrative e dei conti della coppia.' },
+    first_copy: { title: 'Verifica la prima copia registrata', description: 'Consulta il primo esito confermato nello storico del percorso selezionato.' },
+};
+const setupDetails = {
+    email_verification_required: 'Conferma il tuo indirizzo dalla pagina Sicurezza account.',
+    two_factor_recommended: 'La verifica a due fattori è consigliata e non blocca il completamento del percorso.',
+    connection_missing: 'Completa il collegamento dei conti del percorso selezionato.',
+    connection_unavailable: 'Il collegamento richiede una verifica: consulta lo stato e gli aggiornamenti recenti.',
+    account_pair_missing: 'Prepara due conti compatibili per usarne uno come master e l’altro come follower.',
+    enabled_rule_missing: 'Crea o abilita una regola tra i conti del percorso selezionato.',
+    setup_incomplete: 'Completa prima la coppia di conti e la regola di copia.',
+    admin_copy_pause: 'Le nuove aperture sono sospese dall’amministrazione. La pausa personale non rimuove questo blocco.',
+    global_pause: 'La pausa personale delle nuove aperture è attiva. Controllala nel Cockpit.',
+    account_paused: 'Uno dei conti della coppia è sospeso. Controlla lo stato nei conti di trading.',
+    first_copy_missing: 'Non risulta ancora una prima copia confermata per questo percorso. Consulta il registro dopo una tua operazione di prova.',
+};
+const setupActions = { security: 'Apri Sicurezza account', accounts: 'Apri Conti di trading', terminals: 'Apri MT4 / MT5 demo', ctrader: 'Apri cTrader demo', rules: 'Apri Impostazioni copia', activity: 'Apri Registro operazioni', monitoring: 'Apri Monitoraggio', cockpit: 'Apri Cockpit' };
+const setupSteps = computed(() => {
+    const seen = new Set();
+    return (Array.isArray(setupGuide.value?.steps) ? setupGuide.value.steps : []).filter(step => {
+        if (!step || typeof step.key !== 'string' || !Object.hasOwn(setupStepLabels, step.key) || seen.has(step.key)) return false;
+        seen.add(step.key); return true;
+    }).map(step => ({ ...setupStepLabels[step.key], key: step.key, status: ['complete', 'pending', 'attention'].includes(step.status) ? step.status : 'attention', required: step.required === true, detail: typeof step.detail_code === 'string' && Object.hasOwn(setupDetails, step.detail_code) ? setupDetails[step.detail_code] : '', action: typeof step.action === 'string' && Object.hasOwn(setupActions, step.action) ? step.action : null }));
+});
+const setupProgress = computed(() => {
+    const required = setupSteps.value.filter(step => step.required), completed = required.filter(step => step.status === 'complete').length;
+    return { completed, total: required.length, state: required.length && completed === required.length ? 'configured' : completed ? 'in_progress' : 'not_started' };
+});
 const operationalAlerts = ref([]), nextAlertCursor = ref(null), unreadAlertCount = ref(0), alertsLoaded = ref(false), alertsFailed = ref(false);
 const alertNotice = ref(''), alertActionError = ref(''), alertPreferences = ref(null), alertPreferencesFailed = ref(false), alertPreferencesNotice = ref(''), alertPreferencesError = ref('');
 const alertPreferenceDraft = reactive({ email_enabled: false, email_min_severity: 'critical' });
@@ -73,6 +109,37 @@ const authHeading = computed(() => authMode.value === 'challenge' ? 'Conferma il
 if (securityLinks.invalidReset || securityLinks.invalidVerification) error.value = 'Il link non è valido. Richiedi una nuova email.';
 const account = reactive({ name: '', platform: 'mt5', broker: '', login: '', mode: 'paper', maxOrder: 1, maxExposure: 5, maxOpenPositions: '' });
 const savedPositionLimit = ref(null);
+const accountConfiguration = reactive({ version: undefined, invalid: false, conflict: false, exhausted: false, reloading: false, reloadError: '' });
+const ruleConfiguration = reactive({ version: undefined, invalid: false, conflict: false, exhausted: false, reloading: false, reloadError: '' });
+const configurationToggleConflicts = reactive(new Map());
+let configurationSessionVersion = 0, configurationFormVersion = 0;
+const configurationVersion = item => {
+    if (!item) return { valid: true, value: undefined };
+    if (!Object.hasOwn(item, 'config_version')) return { valid: false, value: undefined };
+    return { valid: Number.isInteger(item.config_version) && item.config_version >= 0 && item.config_version <= 4294967295, value: item.config_version };
+};
+function captureConfiguration(state, item) {
+    const version = configurationVersion(item);
+    Object.assign(state, { version: version.value, invalid: !version.valid, conflict: false, exhausted: false, reloading: false, reloadError: '' });
+}
+const configurationState = computed(() => panel.value === 'account' ? accountConfiguration : panel.value === 'rule' ? ruleConfiguration : null);
+const configurationBlocked = computed(() => !!configurationState.value && (configurationState.value.invalid || configurationState.value.conflict || configurationState.value.exhausted || configurationState.value.reloading));
+const configurationNotice = computed(() => configurationState.value?.exhausted
+    ? 'Queste impostazioni richiedono una verifica dell’amministrazione prima di altre modifiche.'
+    : configurationState.value?.conflict ? 'Queste impostazioni sono state modificate. La bozza è conservata: ricarica le impostazioni aggiornate prima di salvare.'
+        : configurationState.value?.invalid ? 'Le impostazioni non possono essere salvate. Ricaricale prima di continuare.' : '');
+const configurationIsConflict = failure => failure.status === 409 && ['configuration_conflict', 'configuration_version_exhausted'].includes(failure.code);
+const configurationExpected = version => version === undefined ? {} : { expected_version: version };
+const configurationToggleBlocked = (type, item) => !configurationVersion(item).valid || configurationToggleConflicts.has(`${type}:${item.id}`);
+function configurationContext(type, id) {
+    const ownerId = user.value?.id, session = configurationSessionVersion, form = configurationFormVersion;
+    const ownerCurrent = () => user.value?.id === ownerId && configurationSessionVersion === session;
+    return { ownerCurrent, formCurrent: () => ownerCurrent() && configurationFormVersion === form && panel.value === type && editId.value === id,
+        completed: () => ownerCurrent() && configurationFormVersion === form && panel.value === null };
+}
+function markConfigurationConflict(state, failure) {
+    state.conflict = true; state.exhausted = failure.code === 'configuration_version_exhausted'; state.reloadError = '';
+}
 const positionLimitValue = computed(() => {
     const value = String(account.maxOpenPositions).trim();
     if (!value) return null;
@@ -140,6 +207,7 @@ const event = reactive({ master_account_id: '', position_ref: '', symbol: 'EURUS
 const symbols = ['EURUSD', 'GBPUSD'];
 const nav = [{ key: 'cockpit', label: 'Cockpit', icon: 'grid-1x2' }, { key: 'accounts', label: 'Conti di trading', icon: 'wallet2' }, { key: 'ctrader', label: 'cTrader demo', icon: 'plug' }, { key: 'terminals', label: 'MT4 / MT5 demo', icon: 'pc-display' }, { key: 'rules', label: 'Impostazioni copia', icon: 'sliders' }, { key: 'activity', label: 'Registro operazioni', icon: 'activity' }, { key: 'reports', label: 'Report attività', icon: 'file-earmark-spreadsheet' }, { key: 'monitoring', label: 'Monitoraggio', icon: 'broadcast' }, { key: 'billing', label: 'Abbonamento', icon: 'credit-card' }, { key: 'security', label: 'Sicurezza account', icon: 'shield-lock' }, { key: 'audit', label: 'Audit configurazione', icon: 'shield-check' }, { key: 'billing-plans', label: 'Amministrazione piani', icon: 'gear' }];
 nav.push({ key: 'customers', label: 'Clienti', icon: 'people' });
+nav.splice(1, 0, { key: 'setup-guide', label: 'Guida iniziale', icon: 'list-check' });
 const visibleNav = computed(() => nav.filter(item => !['billing-plans', 'customers'].includes(item.key) || user.value?.is_admin));
 const title = computed(() => nav.find(n => n.key === page.value)?.label);
 const accountName = id => data.value.accounts.find(a => a.id === id)?.name || `Conto #${id}`;
@@ -331,6 +399,7 @@ watch(billingProvider, () => { recurringConsents.clear(); });
 watch(user, value => { if (!value) { terminalToken.value = ''; panel.value = null; checkoutRequests.clear(); recurringConsents.clear(); billing.value = { configured: false, stripe_mode: 'test', plans: [], entitlement: null, subscription: null, invoices: [] }; billingLoaded.value = false; billingPlans.value = []; billingPlansLoaded.value = false; billingProviders.value = []; billingProvidersLoaded.value = false; cancelSubscriptionConfirmation.value = false; } });
 watch(page, (value, previous) => { if (previous === 'security' && value !== 'security') clearAccountSecrets(); });
 watch(page, (value, previous) => { if (previous === 'reports' && value !== 'reports') { reportRequestVersion++; reportsLoading.value = false; } });
+watch(page, (value, previous) => { if (previous === 'setup-guide' && value !== 'setup-guide') { setupRequestVersion++; setupLoading.value = false; } });
 watch(page, (value, previous) => { if (previous === 'customers' && value !== 'customers') { customerRequestVersion++; customerDetailVersion++; customerDetail.value = null; customerPauseReason.value = ''; } });
 watch(() => reportFilters.source, () => { reportFilters.status = ''; });
 watch(user, value => { if (!value) { clearAccountSecrets(); securityLoaded.value = false; auth.password = ''; auth.password_confirmation = ''; } });
@@ -342,6 +411,9 @@ watch(() => `${user.value?.id || ''}:${user.value?.is_admin ? 1 : 0}`, () => {
 });
 watch(() => user.value?.id, (value, previous) => {
     if (value !== previous) {
+        configurationSessionVersion++; configurationFormVersion++; configurationToggleConflicts.clear();
+        captureConfiguration(accountConfiguration, null); captureConfiguration(ruleConfiguration, null);
+        setupSessionVersion++; setupRequestVersion++; setupGuide.value = null; setupLoading.value = false; setupError.value = ''; setupSource.value = 'paper';
         executions.value = []; nextExecutions.value = null;
         alertSessionVersion++;
         operationalAlerts.value = []; nextAlertCursor.value = null; unreadAlertCount.value = 0; alertsLoaded.value = false; alertsFailed.value = false;
@@ -383,17 +455,46 @@ async function loadRuleMappingOptions() {
         else ruleMappingError.value = failure.message;
     } finally { if (current()) ruleMappingLoading.value = false; }
 }
-async function refresh() {
-    const version = ++overviewRequestVersion, ownerId = user.value?.id;
-    const current = () => version === overviewRequestVersion && user.value?.id === ownerId;
+async function refresh(clearConfigurationConflicts = false) {
+    const version = ++overviewRequestVersion, ownerId = user.value?.id, session = configurationSessionVersion;
+    const current = () => version === overviewRequestVersion && user.value?.id === ownerId && configurationSessionVersion === session;
     try {
         const snapshot = await api('/overview');
         if (!current()) return false;
         data.value = snapshot; user.value = snapshot.user;
+        if (clearConfigurationConflicts) {
+            for (const [key, conflict] of configurationToggleConflicts) {
+                if (version <= conflict.afterRequest) continue;
+                const [type, id] = key.split(':'), item = snapshot[type === 'account' ? 'accounts' : 'rules'].find(item => item.id === Number(id));
+                if (conflict.exhausted && item?.config_version === 4294967295) continue;
+                configurationToggleConflicts.delete(key);
+            }
+        }
         return true;
     } catch (failure) { if (current()) throw failure; return false; }
 }
 async function loadSecurity() { security.value = await api('/security'); securityLoaded.value = true; }
+async function loadSetupGuide() {
+    if (!user.value || page.value !== 'setup-guide') return;
+    const version = ++setupRequestVersion, session = setupSessionVersion, ownerId = user.value.id, source = setupSource.value;
+    const current = () => version === setupRequestVersion && session === setupSessionVersion && user.value?.id === ownerId && page.value === 'setup-guide' && setupSource.value === source;
+    if (setupGuide.value?.source !== source) setupGuide.value = null;
+    setupLoading.value = true; setupError.value = '';
+    try {
+        const snapshot = await api(`/setup-guide?source=${encodeURIComponent(source)}`);
+        if (!current()) return;
+        if (!snapshot || snapshot.source !== source || !Array.isArray(snapshot.steps)) throw new Error('La guida non è disponibile. Aggiorna per riprovare.');
+        setupGuide.value = snapshot;
+    } catch (failure) {
+        if (!current()) return;
+        if (failure.status === 401) user.value = null;
+        else setupError.value = 'Aggiornamento della guida non riuscito. Riprova tra poco.';
+    } finally { if (current()) setupLoading.value = false; }
+}
+async function openSetupAction(step) {
+    if (!Object.hasOwn(setupStepLabels, step.key) || !Object.hasOwn(setupActions, step.action)) return;
+    await navigate(step.action);
+}
 async function loadMonitoring() {
     const ownerId = user.value?.id;
     try {
@@ -888,11 +989,11 @@ async function loadAudit(append = false) {
 async function run(fn, message = '') {
     if (busy.value) return;
     busy.value = true; error.value = ''; success.value = '';
-    try { await fn(); success.value = message; }
+    try { if (await fn() !== false) success.value = message; }
     catch (e) { error.value = e.message; if (e.status === 401) user.value = null; }
     finally { busy.value = false; }
 }
-async function navigate(key) { if (key === 'monitoring' && busy.value) return; if (['billing-plans', 'customers'].includes(key) && !user.value?.is_admin) return; page.value = key; await run(async () => { if (key === 'activity') await loadActivity(); if (key === 'reports') await Promise.all([loadReports(), loadReportExports()]); if (key === 'customers') await loadCustomers(); if (key === 'audit') await loadAudit(); if (key === 'ctrader') await loadCtrader(); if (key === 'terminals') await loadTerminals(); if (key === 'billing') await loadBilling(); if (key === 'billing-plans') await loadBillingPlans(); if (key === 'security') await loadSecurity(); if (key === 'monitoring') await refreshMonitoringPage(); }); }
+async function navigate(key) { if (key === 'monitoring' && busy.value) return; if (['billing-plans', 'customers'].includes(key) && !user.value?.is_admin) return; page.value = key; if (key === 'setup-guide') { await loadSetupGuide(); return; } await run(async () => { if (['accounts', 'rules'].includes(key) && [...configurationToggleConflicts.keys()].some(item => item.startsWith(key === 'accounts' ? 'account:' : 'rule:'))) await refresh(true); if (key === 'activity') await loadActivity(); if (key === 'reports') await Promise.all([loadReports(), loadReportExports()]); if (key === 'customers') await loadCustomers(); if (key === 'audit') await loadAudit(); if (key === 'ctrader') await loadCtrader(); if (key === 'terminals') await loadTerminals(); if (key === 'billing') await loadBilling(); if (key === 'billing-plans') await loadBillingPlans(); if (key === 'security') await loadSecurity(); if (key === 'monitoring') await refreshMonitoringPage(); }); }
 async function signIn() {
     await run(async () => {
         let result;
@@ -905,6 +1006,9 @@ async function signIn() {
 async function logout() { await run(async () => { clearAccountSecrets(); alertsLinkPending.value = false; verificationLink.value = ''; reset.token = ''; await api('/logout', 'POST'); window.location.reload(); }); }
 function showPanel(type, item = null) {
     if (type === 'event' && user.value?.admin_copy_paused) return;
+    configurationFormVersion++;
+    if (type === 'account') captureConfiguration(accountConfiguration, item);
+    if (type === 'rule') captureConfiguration(ruleConfiguration, item);
     panel.value = type; editId.value = item?.id || null; error.value = ''; success.value = '';
     if (type === 'account') { savedPositionLimit.value = item?.max_open_positions ?? null; Object.assign(account, { name: item?.name || '', platform: item?.platform || 'mt5', broker: item?.broker || '', login: item?.login || '', mode: item?.mode || 'paper', maxOrder: (item?.max_order_micros ?? 1000000) / 1000000, maxExposure: (item?.max_exposure_micros ?? 5000000) / 1000000, maxOpenPositions: savedPositionLimit.value == null ? '' : String(savedPositionLimit.value) }); }
     if (type === 'rule') { savedRuleMappings.value = JSON.parse(JSON.stringify(item?.symbol_mappings || {})); loadOpeningDraft(item?.opening_policy); savedFixedVolume.value = item?.fixed_volume_micros ?? null; Object.assign(ruleSizing, { mode: savedFixedVolume.value === null ? 'multiplier' : 'fixed', fixedLots: savedFixedVolume.value === null ? '0.10' : fixedLotsText(savedFixedVolume.value) }); Object.assign(rule, { master_account_id: item?.master_account_id || '', follower_account_id: item?.follower_account_id || '', multiplier: (item?.multiplier_bps ?? 10000) / 10000, symbols: [...(item?.symbols || symbols)] }); }
@@ -913,16 +1017,31 @@ function showPanel(type, item = null) {
     if (type === 'billing-plan') Object.assign(billingPlan, { code: item?.code || '', name: item?.name || '', currency: item?.currency || 'eur', monthlyPrice: item ? (item.monthly_price_cents / 100).toFixed(2) : '', maxPairs: item?.max_copy_pairs || 1, monthlyTrades: item?.monthly_trade_limit ?? 60, unlimited: !!item && item.monthly_trade_limit == null, active: item?.active ?? false, stripePrice: item?.stripe_price_id || '', paypalPlan: item?.paypal_plan_id || '', bancasellaEnabled: item?.bancasella_enabled ?? false });
 }
 async function saveAccount() {
-    if (positionLimitError.value) return;
+    if (positionLimitError.value || configurationBlocked.value) return;
+    const id = editId.value, version = accountConfiguration.version, context = configurationContext('account', id);
+    let persisted = false;
     await run(async () => {
         const limits = { max_order_micros: Math.round(account.maxOrder * 1000000), max_exposure_micros: Math.round(account.maxExposure * 1000000) };
         if (positionLimitValue.value !== savedPositionLimit.value) limits.max_open_positions = positionLimitValue.value;
-        await api(editId.value ? `/accounts/${editId.value}` : '/accounts', editId.value ? 'PATCH' : 'POST', editId.value ? limits : { name: account.name, platform: account.platform, broker: account.broker, login: account.login, ...limits });
-        panel.value = null; await refresh();
-    }, editId.value ? 'Limiti del conto salvati.' : 'Conto paper salvato.');
+        try {
+            await api(id ? `/accounts/${id}` : '/accounts', id ? 'PATCH' : 'POST', id ? { ...limits, ...configurationExpected(version) } : { name: account.name, platform: account.platform, broker: account.broker, login: account.login, ...limits });
+            if (!context.formCurrent()) return false;
+            persisted = true;
+            panel.value = null; await refresh();
+            return context.completed();
+        } catch (failure) {
+            if (!context.ownerCurrent()) return false;
+            if (failure.status === 401) { user.value = null; return false; }
+            if (!context.formCurrent()) { if (persisted && context.completed()) throw failure; return false; }
+            if (configurationIsConflict(failure)) { markConfigurationConflict(accountConfiguration, failure); return false; }
+            throw failure;
+        }
+    }, id ? 'Limiti del conto salvati.' : 'Conto paper salvato.');
 }
 async function saveRule() {
-    if (!ruleMappingValid.value || openingPolicyError.value || fixedSizingError.value) return;
+    if (!ruleMappingValid.value || openingPolicyError.value || fixedSizingError.value || configurationBlocked.value) return;
+    const id = editId.value, version = ruleConfiguration.version, context = configurationContext('rule', id);
+    let persisted = false;
     await run(async () => {
         const config = { multiplier_bps: Math.round(rule.multiplier * 10000), symbols: rule.symbols };
         const fixed = ruleSizing.mode === 'fixed' ? fixedVolumeMicros(ruleSizing.fixedLots) : null;
@@ -936,12 +1055,62 @@ async function saveRule() {
             }
             if (Object.keys(mappings).length || Object.keys(savedRuleMappings.value).length) config.symbol_mappings = mappings;
         }
-        await api(editId.value ? `/rules/${editId.value}` : '/rules', editId.value ? 'PATCH' : 'POST', editId.value ? config : { ...config, master_account_id: Number(rule.master_account_id), follower_account_id: Number(rule.follower_account_id) });
-        panel.value = null; await refresh();
+        try {
+            await api(id ? `/rules/${id}` : '/rules', id ? 'PATCH' : 'POST', id ? { ...config, ...configurationExpected(version) } : { ...config, master_account_id: Number(rule.master_account_id), follower_account_id: Number(rule.follower_account_id) });
+            if (!context.formCurrent()) return false;
+            persisted = true;
+            panel.value = null; await refresh();
+            return context.completed();
+        } catch (failure) {
+            if (!context.ownerCurrent()) return false;
+            if (failure.status === 401) { user.value = null; return false; }
+            if (!context.formCurrent()) { if (persisted && context.completed()) throw failure; return false; }
+            if (configurationIsConflict(failure)) { markConfigurationConflict(ruleConfiguration, failure); return false; }
+            throw failure;
+        }
     }, 'Impostazioni salvate.');
 }
-async function toggleRule(r) { await run(async () => { await api(`/rules/${r.id}`, 'PATCH', { enabled: !r.enabled }); await refresh(); }); }
-async function toggleAccount(a) { await run(async () => { await api(`/accounts/${a.id}`, 'PATCH', { status: a.status === 'active' ? 'paused' : 'active' }); await refresh(); }); }
+async function reloadConfiguration() {
+    const type = panel.value, id = editId.value, state = configurationState.value;
+    if (!state || !id || busy.value || state.reloading || state.exhausted) return;
+    const context = configurationContext(type, id);
+    state.reloading = true; state.reloadError = '';
+    try {
+        const refreshed = await refresh();
+        if (!context.formCurrent()) return;
+        if (!refreshed) throw new Error('stale configuration snapshot');
+        const item = data.value[type === 'account' ? 'accounts' : 'rules'].find(item => item.id === id);
+        if (!item) throw new Error('configuration unavailable');
+        showPanel(type, item);
+    } catch (failure) {
+        if (!context.formCurrent()) return;
+        if (failure.status === 401) user.value = null;
+        else state.reloadError = 'Ricaricamento non riuscito. La bozza è conservata; riprova tra poco.';
+    } finally { if (context.formCurrent()) state.reloading = false; }
+}
+async function toggleConfiguration(type, item, changes) {
+    if (configurationToggleBlocked(type, item)) return;
+    const ownerId = user.value?.id, session = configurationSessionVersion, version = configurationVersion(item).value;
+    const current = () => user.value?.id === ownerId && configurationSessionVersion === session;
+    await run(async () => {
+        try {
+            await api(`/${type === 'account' ? 'accounts' : 'rules'}/${item.id}`, 'PATCH', { ...changes, ...configurationExpected(version) });
+            if (!current()) return false;
+            await refresh();
+            return current();
+        } catch (failure) {
+            if (!current()) return false;
+            if (configurationIsConflict(failure)) {
+                const exhausted = failure.code === 'configuration_version_exhausted';
+                configurationToggleConflicts.set(`${type}:${item.id}`, { afterRequest: overviewRequestVersion, exhausted });
+                throw Object.assign(new Error(exhausted ? 'Queste impostazioni richiedono una verifica dell’amministrazione prima di altre modifiche.' : 'Queste impostazioni sono state modificate. Aggiorna l’elenco prima di riprovare.'), { status: failure.status, code: failure.code });
+            }
+            throw failure;
+        }
+    });
+}
+async function toggleRule(r) { await toggleConfiguration('rule', r, { enabled: !r.enabled }); }
+async function toggleAccount(a) { await toggleConfiguration('account', a, { status: a.status === 'active' ? 'paused' : 'active' }); }
 async function togglePause() { if (user.value?.admin_copy_paused) return; await run(async () => { await api('/copy-pause', 'PUT', { paused: !user.value.copy_paused }); await refresh(); }); }
 async function sendEvent() { await submitEvent({ master_account_id: Number(event.master_account_id), position_ref: event.position_ref, kind: 'open', symbol: event.symbol, side: event.side, volume_micros: Math.round(event.lots * 1000000) }); }
 async function submitEvent(payload) {
@@ -1020,10 +1189,36 @@ onUnmounted(() => { clearAccountSecrets(); reset.token = ''; verificationLink.va
     <div v-else class="app-layout">
         <aside class="sidebar" :inert="panel ? true : undefined"><a class="brand" href="/"><span class="brand-mark">d</span>duplikat<span class="brand-dot">.</span></a><div class="workspace-label">IL TUO WORKSPACE</div><nav aria-label="Navigazione principale"><button v-for="n in visibleNav" :key="n.key" :disabled="busy" :class="['nav-item', { active: page === n.key }]" @click="navigate(n.key)"><i aria-hidden="true" :class="`bi bi-${n.icon}`"></i>{{ n.label }}</button></nav><div class="sidebar-note"><i aria-hidden="true" class="bi bi-bezier2"></i><strong>Prova la tua configurazione</strong><p>Apri una posizione paper e verifica la copia sui follower.</p><button class="btn btn-outline-light btn-sm" :disabled="busy || user.admin_copy_paused" @click="showPanel('event')">Simula un trade</button></div><div class="sidebar-bottom"><span class="avatar">{{ user.name.slice(0, 1).toUpperCase() }}</span><div><strong>{{ user.name }}</strong><small>Workspace personale</small></div><button class="icon-btn" aria-label="Esci" :disabled="busy" @click="logout"><i aria-hidden="true" class="bi bi-box-arrow-right"></i></button></div></aside>
         <div class="main-shell" :inert="panel ? true : undefined"><header class="topbar"><div class="breadcrumb-custom">Workspace <span>/</span> <strong>{{ title }}</strong></div><div class="d-flex align-items-center gap-3"><span class="paper-badge"><i aria-hidden="true" class="bi bi-circle-fill"></i> {{ hasDemoAccounts ? 'PAPER + DEMO' : 'PAPER MODE' }}</span><span class="topbar-email">{{ user.email }}</span></div></header>
-            <main class="workspace"><div class="page-heading"><div><span class="eyebrow">TRADE COPIER</span><h1>{{ title }}</h1><p>{{ page === 'cockpit' ? 'Una visione chiara della tua rete di copia.' : page === 'accounts' ? 'Gestisci i conti e i limiti di esposizione.' : page === 'rules' ? 'Definisci cosa copiare, dove e con quale dimensione.' : page === 'ctrader' ? 'Autorizzazione, conti demo e stato delle esecuzioni.' : page === 'terminals' ? 'Collega gli Expert Advisor ai tuoi conti MetaTrader demo.' : page === 'billing' ? 'Il tuo piano, le copie incluse e il consumo del mese.' : page === 'monitoring' ? 'Stato dei collegamenti, anomalie e tempi misurati delle copie.' : page === 'security' ? 'Proteggi accesso, email e credenziali del tuo account.' : page === 'customers' ? 'Consulta gli account e gestisci la pausa amministrativa delle nuove aperture.' : page === 'billing-plans' ? 'Configura i piani disponibili e i limiti delle nuove attivazioni.' : 'Ogni evento, con una traccia verificabile.' }}</p></div><button v-if="!['ctrader', 'terminals', 'billing', 'billing-plans', 'customers', 'security', 'monitoring'].includes(page)" class="btn btn-primary" @click="showPanel(page === 'rules' ? 'rule' : 'account')"><i aria-hidden="true" class="bi bi-plus-lg me-2"></i>{{ page === 'rules' ? 'Nuova regola' : 'Aggiungi conto' }}</button></div>
+            <main class="workspace"><div class="page-heading"><div><span class="eyebrow">TRADE COPIER</span><h1>{{ title }}</h1><p>{{ page === 'cockpit' ? 'Una visione chiara della tua rete di copia.' : page === 'setup-guide' ? 'Segui la configurazione fino alla prima copia registrata.' : page === 'accounts' ? 'Gestisci i conti e i limiti di esposizione.' : page === 'rules' ? 'Definisci cosa copiare, dove e con quale dimensione.' : page === 'ctrader' ? 'Autorizzazione, conti demo e stato delle esecuzioni.' : page === 'terminals' ? 'Collega gli Expert Advisor ai tuoi conti MetaTrader demo.' : page === 'billing' ? 'Il tuo piano, le copie incluse e il consumo del mese.' : page === 'monitoring' ? 'Stato dei collegamenti, anomalie e tempi misurati delle copie.' : page === 'security' ? 'Proteggi accesso, email e credenziali del tuo account.' : page === 'customers' ? 'Consulta gli account e gestisci la pausa amministrativa delle nuove aperture.' : page === 'billing-plans' ? 'Configura i piani disponibili e i limiti delle nuove attivazioni.' : 'Ogni evento, con una traccia verificabile.' }}</p></div><button v-if="!['setup-guide', 'ctrader', 'terminals', 'billing', 'billing-plans', 'customers', 'security', 'monitoring'].includes(page)" class="btn btn-primary" @click="showPanel(page === 'rules' ? 'rule' : 'account')"><i aria-hidden="true" class="bi bi-plus-lg me-2"></i>{{ page === 'rules' ? 'Nuova regola' : 'Aggiungi conto' }}</button></div>
                 <div v-if="error" class="alert alert-danger" role="alert">{{ error }}</div><div v-if="success" class="alert alert-success" role="status">{{ success }}</div><div class="simulation-banner"><i aria-hidden="true" class="bi bi-info-circle"></i><span v-if="hasDemoAccounts || ['ctrader', 'terminals'].includes(page)"><strong>Paper e conti demo.</strong> Solo i conti autorizzati tramite i connettori possono inviare ordini demo al broker. Il trading live è escluso.</span><span v-else><strong>Ambiente di simulazione.</strong> I conti paper non sono collegati ai broker. Per autorizzare conti demo usa la sezione del connettore.</span></div>
                 <div v-if="user.admin_copy_paused" class="alert alert-warning" role="status" aria-label="Pausa amministrativa"><strong>Aperture sospese dall’amministrazione.</strong> Puoi continuare a gestire chiusure e protezioni. La ripresa richiede la rimozione della pausa amministrativa; le richieste già inviate possono ancora essere eseguite.</div>
                 <div v-if="user.email_verified_at === null && page !== 'security'" class="alert alert-info security-email-notice" role="status"><span>Il tuo indirizzo email deve ancora essere confermato.</span><button class="btn-link-inline" :disabled="busy" @click="navigate('security')">Verifica email</button></div>
+                <div v-if="['accounts', 'rules'].includes(page)" class="d-flex justify-content-end mb-3"><button class="btn btn-outline-secondary btn-sm" :disabled="busy" @click="run(() => refresh(true))">Aggiorna elenco</button></div>
+
+                <section v-if="page === 'setup-guide'" class="surface" aria-label="Percorso di configurazione">
+                    <div class="section-heading"><div><h2>Un percorso per la tua prima copia</h2><p>Ogni passaggio apre la sezione in cui puoi completare la configurazione.</p></div><button class="btn btn-outline-secondary btn-sm" :disabled="busy || setupLoading" @click="loadSetupGuide">{{ setupLoading ? 'Verifica in corso…' : 'Aggiorna guida' }}</button></div>
+                    <div class="px-4 pb-4">
+                        <label class="field mb-3">Percorso della guida<select v-model="setupSource" class="form-select" aria-label="Percorso della guida" :disabled="busy" @change="loadSetupGuide"><option value="paper">Paper — copia simulata</option><option value="terminals">MT4 / MT5 demo</option><option value="ctrader">cTrader demo</option></select></label>
+                        <p class="help-text mb-0">La guida usa la configurazione e lo storico salvati. Il completamento riguarda i passaggi elencati; verifica gli esiti e lo stato dei collegamenti nel Monitoraggio.</p>
+                    </div>
+                    <div v-if="setupError" class="alert alert-warning mx-4" role="alert">{{ setupError }}<span v-if="setupGuide" class="d-block mt-1">Resta visibile l’ultima verifica riuscita.</span></div>
+                    <div v-if="setupLoading && !setupGuide" class="compact-empty" role="status">Caricamento del percorso…</div>
+                    <template v-if="setupGuide">
+                        <div class="d-flex flex-column flex-sm-row justify-content-between gap-2 px-4 pb-4" aria-label="Avanzamento della guida">
+                            <div><strong>{{ { not_started: 'Da iniziare', in_progress: 'Configurazione in corso', configured: 'Percorso completato' }[setupProgress.state] }}</strong><p class="help-text mb-0">{{ setupProgress.completed }} di {{ setupProgress.total }} passaggi richiesti completati. I consigli facoltativi non bloccano il percorso.</p></div>
+                            <small v-if="setupGuide.generated_at" class="text-secondary">Verifica del <time :datetime="setupGuide.generated_at">{{ time(setupGuide.generated_at) }}</time></small>
+                        </div>
+                        <ol class="list-unstyled mb-0" aria-label="Passaggi della guida iniziale">
+                            <li v-for="step in setupSteps" :key="step.key" class="d-flex flex-column flex-md-row align-items-md-start gap-3 p-4 border-top">
+                                <i :class="['bi fs-5', step.status === 'complete' ? 'bi-check-circle-fill text-success' : step.status === 'attention' ? 'bi-exclamation-triangle text-warning' : 'bi-circle text-secondary']" aria-hidden="true"></i>
+                                <div class="flex-grow-1"><div class="d-flex flex-wrap align-items-center gap-2"><h3 class="h6 mb-0">{{ step.title }}</h3><span :class="['status-tag', step.status === 'complete' ? 'enabled' : step.status === 'attention' ? 'rejected' : 'disabled']">{{ { complete: 'Completato', pending: 'Da fare', attention: 'Da verificare' }[step.status] }}</span><small class="text-secondary">{{ step.required ? 'Richiesto' : 'Consigliato' }}</small></div><p class="help-text mt-2 mb-0">{{ step.detail || step.description }}</p></div>
+                                <button v-if="step.action" class="btn btn-outline-secondary btn-sm" :disabled="busy" @click="openSetupAction(step)">{{ setupActions[step.action] }}</button>
+                            </li>
+                        </ol>
+                    </template>
+                    <div v-else-if="!setupLoading && !setupError" class="compact-empty">Scegli un percorso e aggiorna la guida per visualizzare i passaggi.</div>
+                </section>
+
                 <template v-if="page === 'cockpit'">
                     <div class="stats-grid"><div class="stat-card"><span>Conti configurati<i aria-hidden="true" class="bi bi-wallet2"></i></span><strong>{{ data.stats.accounts }}</strong><small>MT4, MT5, cTrader e paper</small></div><div class="stat-card"><span>Regole attive<i aria-hidden="true" class="bi bi-diagram-3"></i></span><strong>{{ data.stats.active_rules }}</strong><small>Collegamenti master / follower</small></div><div class="stat-card"><span>Posizioni aperte<i aria-hidden="true" class="bi bi-bar-chart-line"></i></span><strong>{{ data.stats.open_positions }}</strong><small>Posizioni simulate sui follower</small></div><div class="stat-card"><span>In elaborazione<i aria-hidden="true" class="bi bi-hourglass-split"></i></span><strong>{{ data.stats.pending }}</strong><small>{{ data.stats.simulated }} simulate · {{ data.stats.rejected }} rifiutate</small></div></div>
                     <div class="control-strip"><div class="control-icon" :class="{ paused: user.copy_paused || user.admin_copy_paused }"><i aria-hidden="true" :class="`bi bi-${user.copy_paused || user.admin_copy_paused ? 'pause' : 'play'}-fill`"></i></div><div><strong>{{ user.admin_copy_paused ? 'Nuove aperture sospese dall’amministrazione' : user.copy_paused ? 'Nuove aperture sospese' : hasDemoAccounts ? 'Copia paper e demo abilitata' : 'Copia paper abilitata' }}</strong><p>Le chiusure restano consentite anche durante la sospensione.</p></div><button class="btn btn-outline-secondary ms-auto" :disabled="busy || user.admin_copy_paused" @click="togglePause">{{ user.copy_paused ? 'Riprendi copia' : 'Sospendi aperture' }}</button></div>
@@ -1091,8 +1286,8 @@ onUnmounted(() => { clearAccountSecrets(); reset.token = ''; verificationLink.va
                     <section class="surface"><div class="section-heading"><div><h2>Posizioni copiate dai terminali</h2><p>I volumi sono mostrati in lotti. I simboli restano quelli assegnati all'apertura della copia; lo stato proviene dagli snapshot e dalle ricevute degli agenti.</p></div></div><div v-if="!terminals.copies.length" class="compact-empty">Nessuna posizione terminale copiata.</div><div v-else class="table-responsive"><table class="table"><thead><tr><th>Riferimento master</th><th>Ticket follower</th><th>Simbolo master / follower</th><th>Lotti follower</th><th>Stato</th></tr></thead><tbody><tr v-for="copy in terminals.copies" :key="copy.id"><td>{{ copy.source_position_ref }}</td><td>{{ copy.follower_ticket || '—' }}</td><td>{{ copy.symbol }} → {{ copy.target_symbol || copy.symbol }}</td><td>{{ lots(copy.follower_volume_micros) }}</td><td><span :class="['status-tag', copy.status === 'open' ? 'enabled' : 'disabled']">{{ copyStatus[copy.status] || copy.status }}</span></td></tr></tbody></table></div></section>
                     <section class="surface"><div class="section-heading"><div><h2>Comandi MetaTrader</h2><p>Rivaluta è disponibile solo per chiusure e modifiche esplicitamente rifiutate. Gli esiti incerti richiedono riconciliazione. Coda e conferma sono tempi misurati dal server; non rappresentano la sola esecuzione del broker.</p></div></div><div v-if="!terminals.commands.length" class="compact-empty">Nessun comando inviato ai terminali.</div><div v-else class="table-responsive"><table class="table"><thead><tr><th>Data</th><th>Azione</th><th>Lotti richiesti</th><th>Coda / conferma</th><th>Stato / dettaglio</th><th></th></tr></thead><tbody><tr v-for="command in terminals.commands" :key="command.id"><td>{{ time(command.created_at) }}</td><td>{{ commandKind[command.kind] || command.kind }}</td><td>{{ command.requested_volume_micros ? lots(command.requested_volume_micros) : '—' }}</td><td><span>Coda: {{ milliseconds(command.queue_wait_ms) }}</span><small class="d-block text-secondary">Conferma: {{ milliseconds(command.confirmation_ms) }}</small></td><td><span :class="['status-tag', command.status === 'filled' ? 'enabled' : command.status === 'rejected' || command.status === 'unknown' ? 'rejected' : 'disabled']">{{ commandStatus[command.status] || command.status }}</span><small v-if="command.error_code" class="d-block text-secondary mt-1">{{ reason[command.error_code] || command.error_code }}</small></td><td><button v-if="command.status === 'rejected' && ['close', 'amend'].includes(command.kind)" class="btn btn-outline-secondary btn-sm" :disabled="busy" @click="retryTerminalCommand(command)">Rivaluta</button></td></tr></tbody></table></div></section>
                 </template>
-                <section v-if="page === 'accounts'" class="surface"><div class="section-heading"><div><h2>I tuoi conti</h2><p>I conti paper usano specifiche simulate; i demo sono autorizzati tramite cTrader o gli Expert Advisor MT4/MT5.</p></div></div><div v-if="!data.accounts.length" class="empty-state"><i aria-hidden="true" class="bi bi-wallet2"></i><h3>Aggiungi il tuo primo conto.</h3><p>Non sono richieste credenziali broker per la simulazione.</p><button class="btn btn-primary" @click="showPanel('account')">Aggiungi conto paper</button></div><div v-else class="table-responsive"><table class="table"><thead><tr><th>Conto</th><th>Piattaforma / broker</th><th>Ambiente / stato</th><th>Limite ordine</th><th>Esposizione max.</th><th>Posizioni max.</th><th>Azioni</th></tr></thead><tbody><tr v-for="a in data.accounts" :key="a.id"><td><strong>{{ a.name }}</strong><small class="d-block text-secondary">#{{ a.login }}</small></td><td>{{ a.platform.toUpperCase() }}<small class="d-block text-secondary">{{ a.broker }}</small></td><td><small class="account-mode-label">{{ modeLabel(a.mode) }}</small><span :class="['status-tag', a.status === 'active' ? 'enabled' : 'disabled']">{{ a.status === 'active' ? 'Abilitato' : 'Sospeso' }}</span></td><td>{{ lots(a.max_order_micros) }} lotti</td><td>{{ lots(a.max_exposure_micros) }} lotti</td><td>{{ a.max_open_positions == null ? '—' : a.max_open_positions }}</td><td><div class="d-flex gap-2"><button class="btn btn-sm btn-outline-secondary" @click="showPanel('account', a)">Limiti</button><button class="icon-btn" :disabled="busy" :aria-label="a.status === 'active' ? 'Sospendi conto' : 'Abilita conto'" @click="toggleAccount(a)"><i aria-hidden="true" :class="`bi bi-${a.status === 'active' ? 'pause' : 'play'}-circle`"></i></button></div></td></tr></tbody></table></div></section>
-                <section v-if="page === 'rules'" class="surface"><div class="section-heading"><div><h2>Impostazioni master / follower</h2><p>Un master per follower. La disattivazione blocca solo le nuove aperture.</p></div></div><div v-if="!data.rules.length" class="empty-state"><i aria-hidden="true" class="bi bi-sliders"></i><h3>Scegli come copiare.</h3><p>Collega i conti e imposta moltiplicatore e simboli consentiti.</p><button class="btn btn-primary" @click="showPanel('rule')">Nuova regola</button></div><div v-else class="table-responsive"><table class="table"><thead><tr><th>Master</th><th>Follower</th><th>Dimensionamento</th><th>Filtro simboli</th><th>Filtri aperture</th><th>Stato</th><th></th></tr></thead><tbody><tr v-for="r in data.rules" :key="r.id"><td class="fw-semibold">{{ accountName(r.master_account_id) }}</td><td>{{ accountName(r.follower_account_id) }}</td><td>{{ sizingSummary(r) }}</td><td>{{ r.symbols.join(', ') }}<small v-for="mapping in ruleMappingSummary(r)" :key="mapping" class="d-block text-secondary">{{ mapping }}</small></td><td><small v-for="(line, index) in openingPolicySummary(r)" :key="index" class="d-block text-secondary">{{ line }}</small></td><td><button :class="['status-toggle', { on: r.enabled }]" :disabled="busy" :aria-pressed="r.enabled" @click="toggleRule(r)">{{ r.enabled ? 'ON' : 'OFF' }}</button></td><td><button class="btn btn-sm btn-outline-secondary" @click="showPanel('rule', r)">Configura</button></td></tr></tbody></table></div><div class="feature-note"><i aria-hidden="true" class="bi bi-info-circle"></i> Le capacità dipendono dal connettore: i demo gestiscono posizioni market e SL/TP. Il mapping esplicito degli alias è disponibile per MT4/MT5 e cTrader demo. Reverse trading e copia degli ordini pendenti non sono disponibili.</div></section>
+                <section v-if="page === 'accounts'" class="surface"><div class="section-heading"><div><h2>I tuoi conti</h2><p>I conti paper usano specifiche simulate; i demo sono autorizzati tramite cTrader o gli Expert Advisor MT4/MT5.</p></div></div><div v-if="!data.accounts.length" class="empty-state"><i aria-hidden="true" class="bi bi-wallet2"></i><h3>Aggiungi il tuo primo conto.</h3><p>Non sono richieste credenziali broker per la simulazione.</p><button class="btn btn-primary" @click="showPanel('account')">Aggiungi conto paper</button></div><div v-else class="table-responsive"><table class="table"><thead><tr><th>Conto</th><th>Piattaforma / broker</th><th>Ambiente / stato</th><th>Limite ordine</th><th>Esposizione max.</th><th>Posizioni max.</th><th>Azioni</th></tr></thead><tbody><tr v-for="a in data.accounts" :key="a.id"><td><strong>{{ a.name }}</strong><small class="d-block text-secondary">#{{ a.login }}</small></td><td>{{ a.platform.toUpperCase() }}<small class="d-block text-secondary">{{ a.broker }}</small></td><td><small class="account-mode-label">{{ modeLabel(a.mode) }}</small><span :class="['status-tag', a.status === 'active' ? 'enabled' : 'disabled']">{{ a.status === 'active' ? 'Abilitato' : 'Sospeso' }}</span></td><td>{{ lots(a.max_order_micros) }} lotti</td><td>{{ lots(a.max_exposure_micros) }} lotti</td><td>{{ a.max_open_positions == null ? '—' : a.max_open_positions }}</td><td><div class="d-flex gap-2"><button class="btn btn-sm btn-outline-secondary" @click="showPanel('account', a)">Limiti</button><button class="icon-btn" :disabled="busy || configurationToggleBlocked('account', a)" :aria-label="a.status === 'active' ? 'Sospendi conto' : 'Abilita conto'" @click="toggleAccount(a)"><i aria-hidden="true" :class="`bi bi-${a.status === 'active' ? 'pause' : 'play'}-circle`"></i></button></div></td></tr></tbody></table></div></section>
+                <section v-if="page === 'rules'" class="surface"><div class="section-heading"><div><h2>Impostazioni master / follower</h2><p>Un master per follower. La disattivazione blocca solo le nuove aperture.</p></div></div><div v-if="!data.rules.length" class="empty-state"><i aria-hidden="true" class="bi bi-sliders"></i><h3>Scegli come copiare.</h3><p>Collega i conti e imposta moltiplicatore e simboli consentiti.</p><button class="btn btn-primary" @click="showPanel('rule')">Nuova regola</button></div><div v-else class="table-responsive"><table class="table"><thead><tr><th>Master</th><th>Follower</th><th>Dimensionamento</th><th>Filtro simboli</th><th>Filtri aperture</th><th>Stato</th><th></th></tr></thead><tbody><tr v-for="r in data.rules" :key="r.id"><td class="fw-semibold">{{ accountName(r.master_account_id) }}</td><td>{{ accountName(r.follower_account_id) }}</td><td>{{ sizingSummary(r) }}</td><td>{{ r.symbols.join(', ') }}<small v-for="mapping in ruleMappingSummary(r)" :key="mapping" class="d-block text-secondary">{{ mapping }}</small></td><td><small v-for="(line, index) in openingPolicySummary(r)" :key="index" class="d-block text-secondary">{{ line }}</small></td><td><button :class="['status-toggle', { on: r.enabled }]" :disabled="busy || configurationToggleBlocked('rule', r)" :aria-pressed="r.enabled" @click="toggleRule(r)">{{ r.enabled ? 'ON' : 'OFF' }}</button></td><td><button class="btn btn-sm btn-outline-secondary" @click="showPanel('rule', r)">Configura</button></td></tr></tbody></table></div><div class="feature-note"><i aria-hidden="true" class="bi bi-info-circle"></i> Le capacità dipendono dal connettore: i demo gestiscono posizioni market e SL/TP. Il mapping esplicito degli alias è disponibile per MT4/MT5 e cTrader demo. Reverse trading e copia degli ordini pendenti non sono disponibili.</div></section>
                 <section v-if="page === 'reports'" class="surface">
                     <div class="section-heading"><div><h2>Storico per motore</h2><p>Consulta ed esporta le attività registrate per le tue coppie di copia.</p></div><div class="d-flex flex-wrap gap-2"><button class="btn btn-outline-secondary btn-sm" :disabled="busy || reportExportActionBusy || !reportsLoaded || reportsFailed || reportFiltersDirty" @click="run(exportReports, 'File CSV pronto per il download.')"><i class="bi bi-download" aria-hidden="true"></i> {{ reportExporting ? 'Preparazione CSV…' : 'Esporta CSV' }}</button><button class="btn btn-outline-secondary btn-sm" :disabled="busy || reportExportActionBusy || !reportsLoaded || reportsFailed || reportFiltersDirty" @click="createReportExport">Prepara CSV in background</button></div></div>
                     <form class="px-4 pb-4" aria-label="Filtri report attività" @submit.prevent="run(() => loadReports())">
@@ -1267,6 +1462,11 @@ onUnmounted(() => { clearAccountSecrets(); reset.token = ''; verificationLink.va
             </main>
         </div>
         <div v-if="panel" class="drawer-overlay" @click.self="!busy && (panel = null)"><section ref="drawer" tabindex="-1" class="config-drawer" role="dialog" aria-modal="true" aria-labelledby="drawer-title"><header><div><span class="eyebrow">CONFIGURAZIONE</span><h2 id="drawer-title">{{ panel === 'billing-plan' ? editId ? 'Modifica piano' : 'Nuovo piano' : panel === 'terminal' ? 'Collega un terminale demo' : panel === 'terminal-token' ? 'Salva il token dell’agente' : panel === 'account' ? editId ? account.mode !== 'paper' ? 'Limiti del conto demo' : 'Limiti del conto' : 'Aggiungi conto paper' : panel === 'rule' ? 'Impostazioni di copia' : 'Simula un trade' }}</h2></div><button class="icon-btn" aria-label="Chiudi pannello" :disabled="busy" @click="panel = null"><i aria-hidden="true" class="bi bi-x-lg"></i></button></header><div v-if="error" class="alert alert-danger" role="alert">{{ error }}</div>
+            <section v-if="configurationNotice" class="alert alert-warning" role="status" aria-label="Impostazioni da verificare">
+                <p class="mb-0">{{ configurationNotice }}</p>
+                <template v-if="!configurationState.exhausted"><p class="help-text mt-2 mb-2">Ricaricare sostituisce le modifiche della bozza con le impostazioni aggiornate.</p><button type="button" class="btn btn-outline-secondary btn-sm" :disabled="busy || configurationState.reloading" @click="reloadConfiguration">{{ configurationState.reloading ? 'Ricaricamento…' : 'Ricarica impostazioni' }}</button></template>
+                <p v-if="configurationState.reloadError" class="help-text mt-2 mb-0">{{ configurationState.reloadError }}</p>
+            </section>
             <form v-if="panel === 'billing-plan' && user.is_admin" @submit.prevent="saveBillingPlan">
                 <p class="help-text">Configura prezzo mensile, coppie e aperture incluse. Per i piani a pagamento configura i riferimenti dei provider desiderati, con la stessa valuta e lo stesso importo mensile.</p>
                 <label class="field">Codice piano<input v-model="billingPlan.code" class="form-control" required maxlength="60" pattern="[a-z][a-z0-9_-]*" :disabled="!!editId" autocomplete="off" placeholder="Es. professional"></label>
@@ -1301,8 +1501,8 @@ onUnmounted(() => { clearAccountSecrets(); reset.token = ''; verificationLink.va
                 <p class="help-text">Duplikat non lo salverà nel browser e non potrà mostrarlo di nuovo. Se lo perdi, rigenera il token dalla pagina terminali e aggiorna l’Expert Advisor.</p>
                 <button class="btn btn-primary w-100" type="button" @click="panel = null">Ho salvato il token</button>
             </div>
-            <form v-if="panel === 'account'" @submit.prevent="saveAccount"><div v-if="error" class="alert alert-danger" role="alert">{{ error }}</div><template v-if="!editId"><label class="field">Nome del conto<input v-model="account.name" class="form-control" placeholder="Es. Master principale" required maxlength="80"></label><label class="field">Piattaforma prevista<select v-model="account.platform" class="form-select"><option value="mt5">MetaTrader 5</option><option value="mt4">MetaTrader 4</option><option value="ctrader">cTrader (paper)</option><option value="paper">Paper generico</option></select></label><label class="field">Broker / server di riferimento<input v-model="account.broker" class="form-control" required maxlength="80" placeholder="Es. Demo Broker"></label><label class="field">Identificativo conto<input v-model="account.login" class="form-control" required maxlength="80" placeholder="Es. demo-001" autocomplete="off"></label></template><div class="settings-divider">{{ account.mode !== 'paper' ? 'LIMITI CONTO DEMO' : 'LIMITI PAPER' }}</div><label class="field">Massimo per ordine (lotti)<input v-model.number="account.maxOrder" class="form-control" type="number" min="0.01" max="100" step="0.01" required></label><label class="field">Esposizione massima aperta (lotti)<input v-model.number="account.maxExposure" class="form-control" type="number" :min="account.maxOrder" max="1000" step="0.01" required></label><label class="field">Massimo posizioni contemporanee<input v-model="account.maxOpenPositions" class="form-control" type="text" inputmode="numeric" maxlength="3" placeholder="Nessun limite aggiuntivo" autocomplete="off"></label><p v-if="positionLimitError" class="help-text text-warning" role="status">{{ positionLimitError }}</p><p class="help-text">Lascia vuoto per non aggiungere questo limite. Sul follower si contano posizioni rilevate, anche manuali, e aperture incerte in modo conservativo. Chiusure, riduzioni e SL/TP restano consentiti; abbassare il limite non chiude posizioni. Operazioni esterne successive allo snapshot possono superarlo.</p><p v-if="account.mode !== 'paper'" class="help-text">I limiti si applicano ai volumi copiati sul conto demo. I minimi e gli step sono verificati con le specifiche del broker.</p><p v-else class="help-text">Valuta EUR, step 0,01 lotti. I limiti sono sui volumi, non sulla perdita monetaria. Per collegare conti cTrader demo usa la sezione cTrader demo.</p><button class="btn btn-primary w-100" :disabled="busy || !!positionLimitError">Salva conto</button></form>
-            <form v-if="panel === 'rule'" @submit.prevent="saveRule">
+            <form v-if="panel === 'account'" :inert="accountConfiguration.reloading ? true : undefined" @submit.prevent="saveAccount"><div v-if="error" class="alert alert-danger" role="alert">{{ error }}</div><template v-if="!editId"><label class="field">Nome del conto<input v-model="account.name" class="form-control" placeholder="Es. Master principale" required maxlength="80"></label><label class="field">Piattaforma prevista<select v-model="account.platform" class="form-select"><option value="mt5">MetaTrader 5</option><option value="mt4">MetaTrader 4</option><option value="ctrader">cTrader (paper)</option><option value="paper">Paper generico</option></select></label><label class="field">Broker / server di riferimento<input v-model="account.broker" class="form-control" required maxlength="80" placeholder="Es. Demo Broker"></label><label class="field">Identificativo conto<input v-model="account.login" class="form-control" required maxlength="80" placeholder="Es. demo-001" autocomplete="off"></label></template><div class="settings-divider">{{ account.mode !== 'paper' ? 'LIMITI CONTO DEMO' : 'LIMITI PAPER' }}</div><label class="field">Massimo per ordine (lotti)<input v-model.number="account.maxOrder" class="form-control" type="number" min="0.01" max="100" step="0.01" required></label><label class="field">Esposizione massima aperta (lotti)<input v-model.number="account.maxExposure" class="form-control" type="number" :min="account.maxOrder" max="1000" step="0.01" required></label><label class="field">Massimo posizioni contemporanee<input v-model="account.maxOpenPositions" class="form-control" type="text" inputmode="numeric" maxlength="3" placeholder="Nessun limite aggiuntivo" autocomplete="off"></label><p v-if="positionLimitError" class="help-text text-warning" role="status">{{ positionLimitError }}</p><p class="help-text">Lascia vuoto per non aggiungere questo limite. Sul follower si contano posizioni rilevate, anche manuali, e aperture incerte in modo conservativo. Chiusure, riduzioni e SL/TP restano consentiti; abbassare il limite non chiude posizioni. Operazioni esterne successive allo snapshot possono superarlo.</p><p v-if="account.mode !== 'paper'" class="help-text">I limiti si applicano ai volumi copiati sul conto demo. I minimi e gli step sono verificati con le specifiche del broker.</p><p v-else class="help-text">Valuta EUR, step 0,01 lotti. I limiti sono sui volumi, non sulla perdita monetaria. Per collegare conti cTrader demo usa la sezione cTrader demo.</p><button class="btn btn-primary w-100" :disabled="busy || !!positionLimitError || configurationBlocked">Salva conto</button></form>
+            <form v-if="panel === 'rule'" :inert="ruleConfiguration.reloading ? true : undefined" @submit.prevent="saveRule">
                 <div v-if="error" class="alert alert-danger" role="alert">{{ error }}</div>
                 <template v-if="!editId"><label class="field">Conto master<select aria-label="Conto master" v-model="rule.master_account_id" class="form-select" required @change="rule.follower_account_id = ''"><option disabled value="">Seleziona il master</option><option v-for="a in masters" :key="a.id" :value="a.id">{{ ruleAccountLabel(a) }}</option></select></label><label class="field">Conto follower<select aria-label="Conto follower" v-model="rule.follower_account_id" class="form-select" required><option disabled value="">Seleziona il follower</option><option v-for="a in followers" :key="a.id" :value="a.id">{{ ruleAccountLabel(a) }}</option></select></label></template>
                 <div class="settings-divider">COPY SETTINGS</div>
@@ -1353,7 +1553,7 @@ onUnmounted(() => { clearAccountSecrets(); reset.token = ''; verificationLink.va
                         <p class="help-text">{{ terminalRule ? 'Gli alias richiedono Expert Advisor aggiornati e nomi configurati in DuplikatSymbols.' : 'Per aggiornare nomi e specifiche, ferma il worker e sincronizza i conti dalla pagina cTrader demo.' }} Le chiusure e gli SL/TP continuano a usare il simbolo assegnato alla copia aperta.</p>
                     </template>
                 </section>
-                <p class="help-text mt-3">{{ terminalRule ? 'Copia tra terminali demo MT4 e MT5 verificati. Entrambi gli Expert Advisor devono essere attivi; non è possibile mescolare terminali, cTrader e paper.' : demoRule ? 'Copia demo tra conti della stessa autorizzazione. Servono simboli supportati su entrambi i conti; le operazioni vengono inviate al broker demo dal worker.' : 'Almeno un simbolo. Le modifiche vengono controllate quando il worker elabora l’apertura paper.' }}</p><p v-if="rule.master_account_id && !editId && !followers.length" class="help-text text-warning">Nessun follower compatibile disponibile. Occorrono due conti dello stesso ambiente; paper e demo non possono essere collegati tra loro.</p><button class="btn btn-primary w-100" :disabled="busy || !rule.symbols.length || !ruleMappingValid || !!openingPolicyError || !!fixedSizingError">Salva impostazioni</button>
+                <p class="help-text mt-3">{{ terminalRule ? 'Copia tra terminali demo MT4 e MT5 verificati. Entrambi gli Expert Advisor devono essere attivi; non è possibile mescolare terminali, cTrader e paper.' : demoRule ? 'Copia demo tra conti della stessa autorizzazione. Servono simboli supportati su entrambi i conti; le operazioni vengono inviate al broker demo dal worker.' : 'Almeno un simbolo. Le modifiche vengono controllate quando il worker elabora l’apertura paper.' }}</p><p v-if="rule.master_account_id && !editId && !followers.length" class="help-text text-warning">Nessun follower compatibile disponibile. Occorrono due conti dello stesso ambiente; paper e demo non possono essere collegati tra loro.</p><button class="btn btn-primary w-100" :disabled="busy || !rule.symbols.length || !ruleMappingValid || !!openingPolicyError || !!fixedSizingError || configurationBlocked">Salva impostazioni</button>
             </form>
             <form v-if="panel === 'event'" @submit.prevent="sendEvent"><label class="field">Conto master<select v-model="event.master_account_id" class="form-select" required><option disabled value="">Seleziona</option><option v-for="a in paperMasters" :key="a.id" :value="a.id">{{ ruleAccountLabel(a) }}</option></select></label><label class="field">Riferimento posizione<input v-model="event.position_ref" class="form-control" required maxlength="64" pattern="[A-Za-z0-9_-]+"></label><label class="field">Simbolo<select v-model="event.symbol" class="form-select"><option v-for="s in symbols" :key="s">{{ s }}</option></select></label><label class="field">Direzione<select v-model="event.side" class="form-select"><option value="buy">BUY</option><option value="sell">SELL</option></select></label><label class="field">Volume master (lotti)<input v-model.number="event.lots" type="number" min="0.01" max="100" step="0.01" class="form-control" required></label><p class="help-text">L’evento viene persistito e accodato. Il worker controlla regole e rischio prima della simulazione.</p><button class="btn btn-primary w-100" :disabled="busy || user.admin_copy_paused">Accoda apertura paper</button></form>
         </section></div>

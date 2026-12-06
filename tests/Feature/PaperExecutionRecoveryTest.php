@@ -41,7 +41,7 @@ class PaperExecutionRecoveryTest extends TestCase
         $this->assertSame($execution->id, $job->executionId);
         $this->assertDatabaseCount('billing_usages', 0);
         $audit = AuditEntry::where('action', 'execution.recovery_requested')->sole();
-        $this->assertSame(['execution_id' => $execution->id, 'previous_generation' => 1, 'dispatch_generation' => 2], $audit->context);
+        $this->assertSameJsonObject(['execution_id' => $execution->id, 'previous_generation' => 1, 'dispatch_generation' => 2], $audit->context);
         $this->artisan('queue:work', ['connection' => 'database', '--queue' => 'copy', '--once' => true])->assertSuccessful();
         $this->assertDatabaseHas('copy_executions', ['id' => $execution->id, 'status' => 'simulated', 'dispatch_generation' => 2, 'reason' => null]);
         $this->assertDatabaseCount('jobs', 0);

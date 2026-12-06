@@ -61,7 +61,7 @@ class PaperExecutionFailureTest extends TestCase
         $job->failed(new RuntimeException('PRIVATE_PROVIDER_CREDENTIAL'));
         $audit = AuditEntry::where('action', 'execution.failed')->sole();
         $this->assertSame($owner->id, $audit->user_id);
-        $this->assertSame(['execution_id' => $execution->id, 'reason' => 'queue_attempts_exhausted'], $audit->context);
+        $this->assertSameJsonObject(['execution_id' => $execution->id, 'reason' => 'queue_attempts_exhausted'], $audit->context);
         $this->actingAs($owner)->getJson('/api/v1/overview')->assertOk()->assertJsonPath('stats.failed', 1)->assertJsonPath('stats.pending', 0);
         $this->getJson('/api/v1/executions')->assertOk()->assertJsonPath('data.0.reason', 'queue_attempts_exhausted')->assertDontSee('PRIVATE_PROVIDER_CREDENTIAL');
     }

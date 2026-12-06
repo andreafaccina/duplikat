@@ -1,7 +1,7 @@
 import { test, expect } from '@playwright/test';
 
-const accounts = [{ id: 1, name: 'Master', mode: 'paper', platform: 'paper', status: 'active' }, { id: 2, name: 'Follower', mode: 'paper', platform: 'paper', status: 'active' }];
-const existingRule = policy => ({ id: 11, master_account_id: 1, follower_account_id: 2, multiplier_bps: 10000, symbols: ['EURUSD', 'GBPUSD'], enabled: true, ...(policy === undefined ? {} : { opening_policy: policy }) });
+const accounts = [{ id: 1, config_version: 0, name: 'Master', mode: 'paper', platform: 'paper', status: 'active' }, { id: 2, config_version: 0, name: 'Follower', mode: 'paper', platform: 'paper', status: 'active' }];
+const existingRule = policy => ({ id: 11, config_version: 0, master_account_id: 1, follower_account_id: 2, multiplier_bps: 10000, symbols: ['EURUSD', 'GBPUSD'], enabled: true, ...(policy === undefined ? {} : { opening_policy: policy }) });
 const weeklyPolicy = { sides: ['sell'], windows: [{ day: 1, start_minute: 480, end_minute: 720 }, { day: 7, start_minute: 0, end_minute: 1440 }] };
 
 async function mockOpeningPolicy(page, options = {}) {
@@ -15,7 +15,7 @@ async function mockOpeningPolicy(page, options = {}) {
         if (path === '/api/v1/rules' || /^\/api\/v1\/rules\/\d+$/.test(path)) {
             const body = request.postDataJSON(); calls.saves.push({ method: request.method(), body });
             if (failSave) { failSave = false; return route.fulfill({ status: 422, json: { message: 'Controlla i filtri di apertura prima di salvare.' } }); }
-            if (request.method() === 'POST') rules = [...rules, { id: 11, enabled: true, ...body }];
+            if (request.method() === 'POST') rules = [...rules, { id: 11, config_version: 0, enabled: true, ...body }];
             else rules = rules.map(rule => rule.id === Number(path.split('/').pop()) ? { ...rule, ...body } : rule);
             return route.fulfill({ status: request.method() === 'POST' ? 201 : 200, json: rules.at(-1) });
         }
@@ -75,10 +75,10 @@ test('legacy updates and enabled toggles preserve policy while explicit removal 
     await page.getByLabel('Moltiplicatore volume', { exact: true }).fill('2');
     await page.getByRole('button', { name: 'Salva impostazioni', exact: true }).click();
     await expect(page.getByRole('dialog')).not.toBeVisible();
-    expect(calls.saves[0].body).toEqual({ multiplier_bps: 20000, symbols: ['EURUSD', 'GBPUSD'] });
+    expect(calls.saves[0].body).toEqual({ multiplier_bps: 20000, symbols: ['EURUSD', 'GBPUSD'], expected_version: 0 });
     await page.getByRole('button', { name: 'ON', exact: true }).click();
     await expect(page.getByRole('button', { name: 'OFF', exact: true })).toBeVisible();
-    expect(calls.saves[1].body).toEqual({ enabled: false });
+    expect(calls.saves[1].body).toEqual({ enabled: false, expected_version: 0 });
     await page.getByRole('button', { name: 'Configura', exact: true }).click();
     await page.getByLabel('Direzioni consentite', { exact: true }).selectOption('buy');
     await page.getByRole('button', { name: 'Salva impostazioni', exact: true }).click();

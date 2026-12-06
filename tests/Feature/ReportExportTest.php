@@ -81,7 +81,19 @@ class ReportExportTest extends TestCase
 
         $this->assertSame('ready', $export->fresh()->status);
         $this->assertSame(10001, $export->fresh()->rows);
-        $this->assertSame($expected, array_column($this->csv(Storage::disk('report_exports')->get($export->file_key)), 'id'));
+        $stream = Storage::disk('report_exports')->readStream($export->file_key);
+        try {
+            fread($stream, 3);
+            $idColumn = array_search('id', fgetcsv($stream, escape: ''), true);
+            $this->assertIsInt($idColumn);
+            $actual = [];
+            while (($cells = fgetcsv($stream, escape: '')) !== false) {
+                $actual[] = $cells[$idColumn];
+            }
+            $this->assertSame($expected, $actual);
+        } finally {
+            fclose($stream);
+        }
     }
 
     public function test_generation_protects_csv_formulas_and_never_mutates_or_locks_trading_state(): void

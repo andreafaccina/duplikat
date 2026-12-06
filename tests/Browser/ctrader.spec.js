@@ -1,6 +1,6 @@
 import { test, expect } from '@playwright/test';
 
-const account = (id, name, mode = 'paper') => ({ id, name, mode, platform: 'ctrader', broker: mode === 'paper' ? 'Paper Broker' : 'cTrader demo', login: String(id), broker_account_id: mode === 'paper' ? null : String(1000 + id), ctrader_connection_id: mode === 'paper' ? null : 10, currency: 'EUR', account_type: 'HEDGED', status: 'active', max_order_micros: 1000000, max_exposure_micros: 5000000 });
+const account = (id, name, mode = 'paper') => ({ id, config_version: 0, name, mode, platform: 'ctrader', broker: mode === 'paper' ? 'Paper Broker' : 'cTrader demo', login: String(id), broker_account_id: mode === 'paper' ? null : String(1000 + id), ctrader_connection_id: mode === 'paper' ? null : 10, currency: 'EUR', account_type: 'HEDGED', status: 'active', max_order_micros: 1000000, max_exposure_micros: 5000000 });
 const accounts = [account(1, 'Paper master'), account(2, 'Paper follower'), account(3, 'Demo master', 'ctrader_demo'), account(4, 'Demo follower', 'ctrader_demo')];
 
 async function mockApi(page, options = {}) {

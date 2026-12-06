@@ -1,7 +1,7 @@
 import { test, expect } from '@playwright/test';
 
 const execution = (id = 10, changes = {}) => ({ id, created_at: '2026-12-05T10:00:00Z', status: 'failed', reason: 'queue_attempts_exhausted', volume_micros: 0, dispatch_generation: 4, event: { position_ref: 'position_' + id, kind: 'open', side: 'buy', symbol: 'EURUSD' }, rule: { follower_account_id: 2 }, ...changes });
-const account = (id, name) => ({ id, name, platform: 'paper', mode: 'paper', status: 'active', broker: 'Paper', login: String(id) });
+const account = (id, name) => ({ id, config_version: 0, name, platform: 'paper', mode: 'paper', status: 'active', broker: 'Paper', login: String(id) });
 
 async function mockRecovery(page, options = {}) {
     let rows = options.executions ?? [execution()];

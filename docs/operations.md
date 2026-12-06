@@ -17,6 +17,22 @@ Configurazione dietro TLS: APP_ENV=production, APP_DEBUG=false, APP_URL=https://
 
 Il Compose è una baseline di deployment singolo nodo, non una soluzione HA già collaudata. I segreti entrano via ambiente per la baseline; in produzione usare un secret manager. Nginx non termina TLS in questa configurazione. Permessi applicativi separati tra runtime e migrazioni sono un passo ulteriore prima del lancio.
 
+## Versioni delle configurazioni
+
+La migrazione `add_configuration_versions_to_trading_accounts_and_copy_rules` aggiunge un contatore intero con default zero a conti e regole. Applicarla prima del rilascio del backend e del bundle frontend; aggiornare anche i processi persistenti dalla stessa versione del codice. Il rollback rifiuta di eliminare contatori già utilizzati: ripartire da zero renderebbe nuovamente valide richieste obsolete. Preferire una correzione in avanti dopo l'utilizzo.
+
+La verifica della versione avviene nei salvataggi delle impostazioni sotto lock proprietario e risorsa. Le pause cTrader dovute a revoca o perdita dell'autorizzazione invalidano anche la versione del conto quando cambiano lo stato; aggiornamenti di heartbeat e metadata non incrementano il contatore. Alla saturazione del contatore le PATCH vengono rifiutate, mentre una revoca deve poter conservare la pausa. Per client API precedenti, l'omissione di `expected_version` mantiene il comportamento compatibile: aggiornare i client per attivare la protezione dalle letture obsolete.
+
+## Test MySQL e concorrenza
+
+`phpunit.xml` assegna ai test un budget di memoria di 256 MiB, coerente con l'immagine applicativa; il PHP globale della macchina resta invariato. La verifica del CSV da oltre 10.000 righe legge il file in streaming invece di materializzare tutte le colonne soltanto per confrontare gli ID.
+
+La suite ordinaria supporta SQLite e MySQL. Per MySQL usare un database isolato con migrazioni e dati esclusivamente di test; la CI prepara MySQL 8.4/InnoDB con collation utf8mb4_0900_bin. `php artisan test --exclude-group=mysql-concurrency` esegue la suite ordinaria. Il gruppo concorrente va eseguito separatamente dopo la suite, con APP_ENV=testing, DB_CONNECTION=mysql e database chiamato duplikat_test o duplikat_concurrency (eventuale suffisso alfanumerico separato da underscore).
+
+Abilitare esplicitamente DUPLIKAT_MYSQL_CONCURRENCY=1 e avviare `php artisan test --group=mysql-concurrency`. I cinque casi ricreano lo schema di quel database prima e dopo ciascun test: non usare dati da conservare. Senza flag o su SQLite vengono saltati. Processi PHP distinti, avviati con il driver process di Laravel, contendono il lock proprietario tramite una barriera nel database: verificano limite di posizioni, ultima quota mensile, una sola creazione export/job per richieste duplicate e il rifiuto di modifiche concorrenti a conti/regole con la stessa versione. Le credenziali restano nell'ambiente dei processi, non negli argomenti; le operazioni riguardano paper, configurazioni ed export locali, senza broker, pagamenti o email reali.
+
+La CI include il gruppo dedicato per la matrice MySQL. La sua configurazione non dimostra l'avvenuta esecuzione remota: i risultati locali sono registrati nel README. Questi sono controlli funzionali di concorrenza con due attori, non prove di carico o di capacità per milioni di conti. La configurazione applicativa locale resta SQLite; il collaudo MySQL usa un runtime separato, non servizi Windows o un cambio della modalità Docker.
+
 ## Diagnostica del rilascio
 
 Eseguire `php artisan system:check` sul server con la configurazione effettiva; `php artisan system:check --json` produce soltanto lo snapshot strutturato, utilizzabile dall'automazione. L'exit code è 1 per `failed` e 0 per `ok` o `warning`: gli avvisi vanno letti e risolti in base all'ambiente. Il comando legge dati e configurazione, senza applicare migrazioni, modificare code, inviare messaggi o contattare broker/provider di pagamento.
@@ -40,6 +56,8 @@ Web, worker export e scheduler devono vedere gli stessi file. Un volume Docker l
 Lo scheduler esegue `report-exports:prune --limit=100` ogni ora con lock condivisi. Il comando ammette 1..1000 record per batch, invalida lavori scaduti o lease abbandonati e ritenta la rimozione dei percorsi terminali in ordine di ultima pulizia. Scadenza download a 24 ore dalla richiesta; eliminazione fisica best-effort, dipendente da scheduler, budget e disponibilità del disco. Ledger e chiavi non vengono cancellati. Monitorare errori e durata delle scansioni; non assumere che un batch ripulisca tutti gli utenti. I test usano filesystem privati temporanei, non file reali degli utenti. La configurazione Compose è stata validata senza avviare container.
 
 ## Worker e affidabilità
+
+Il rinnovo del lease cTrader distingue un UPDATE senza cambiamenti da un lease perso: su MySQL chiamate ravvicinate nello stesso secondo possono non modificare alcuna colonna. In quel caso una lettura locking sul primario ricontrolla proprietario, stato e scadenza; lease scaduti, revocati o acquisiti da un altro worker restano rifiutati. Distribuire la correzione anche ai worker cTrader persistenti e riavviarli dalla stessa versione del web.
 
 Per il rilascio del limite posizioni applicare la migrazione max_open_positions e aggiornare web e tutti i worker dalla stessa versione prima di configurare limiti. I worker precedenti ignorerebbero il campo. NULL mantiene il comportamento precedente; il rollback rifiuta la perdita di limiti non nulli. Abbassare una soglia non chiude posizioni e non elimina comandi già inviati: valutare snapshot, intenti incerti e registro prima di intervenire. Il conteggio comprende posizioni manuali rilevate e può riservare slot aggiuntivi su identità dubbie; non modificare stati o ticket per liberare capacità artificialmente. Le copie escluse non vengono recuperate automaticamente al successivo liberarsi di uno slot.
 

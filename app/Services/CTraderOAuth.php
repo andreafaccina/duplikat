@@ -185,11 +185,12 @@ class CTraderOAuth
                 $imported[] = $local->id;
             }
             DB::transaction(function () use ($connection, $token, $imported, $leaseOwner): void {
+                User::whereKey($connection->user_id)->lockForUpdate()->firstOrFail();
                 $locked = CTraderConnection::whereKey($connection->id)->lockForUpdate()->firstOrFail();
                 if ($locked->status === 'revoked' || $locked->access_token !== $token || $locked->lease_owner !== $leaseOwner || ! $locked->lease_expires_at?->isFuture()) {
                     $this->invalid('Autorizzazione cTrader modificata durante la sincronizzazione.');
                 }
-                TradingAccount::where('ctrader_connection_id', $connection->id)->whereNotIn('id', $imported)->update(['status' => 'paused']);
+                $this->pauseAccounts($locked, $imported);
                 $locked->update(['status' => 'connected', 'last_error' => null]);
                 AuditEntry::create(['user_id' => $locked->user_id, 'action' => 'ctrader.synced', 'context' => ['account_count' => count($imported)]]);
             }, 3);
@@ -208,11 +209,23 @@ class CTraderOAuth
     public function disconnect(CTraderConnection $connection): void
     {
         DB::transaction(function () use ($connection): void {
+            User::whereKey($connection->user_id)->lockForUpdate()->firstOrFail();
             $locked = CTraderConnection::whereKey($connection->id)->lockForUpdate()->firstOrFail();
             $locked->update(['status' => 'revoked', 'access_token' => null, 'refresh_token' => null, 'expires_at' => null, 'lease_owner' => null, 'lease_expires_at' => null]);
-            TradingAccount::where('ctrader_connection_id', $connection->id)->update(['status' => 'paused']);
+            $this->pauseAccounts($locked);
             AuditEntry::create(['user_id' => $locked->user_id, 'action' => 'ctrader.disconnected', 'context' => ['connection_id' => $locked->id]]);
         }, 3);
+    }
+
+    /** @param list<int> $imported */
+    private function pauseAccounts(CTraderConnection $connection, array $imported = []): void
+    {
+        TradingAccount::where('user_id', $connection->user_id)->where('ctrader_connection_id', $connection->id)
+            ->whereNotIn('id', $imported)->where('status', '!=', 'paused')
+            ->update([
+                'status' => 'paused',
+                'config_version' => DB::raw('CASE WHEN config_version < 4294967295 THEN config_version + 1 ELSE 4294967295 END'),
+            ]);
     }
 
     /** @return array{access_token: string, refresh_token: string, expires_at: Carbon} */

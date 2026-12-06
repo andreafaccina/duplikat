@@ -27,9 +27,9 @@ Base URL `/api/v1`. JSON same-origin con cookie di sessione Laravel. Non è un'A
 | GET | `/accounts?cursor=...` | Paginazione cursor, 50 per pagina |
 | GET | `/symbol-mappings?master_account_id=...&follower_account_id=...` | Solo conti propri: supported, candidati per famiglia e mapping_locked; specifiche pubbliche senza token o posizioni |
 | POST | `/accounts` | name, platform (mt4/mt5/ctrader/paper), broker, login, max_order_micros, max_exposure_micros; 201 |
-| PATCH | `/accounts/{id}` | status (active/paused), max_order_micros, max_exposure_micros |
+| PATCH | `/accounts/{id}` | status (active/paused), max_order_micros, max_exposure_micros, expected_version opzionale |
 | POST | `/rules` | master_account_id, follower_account_id, multiplier_bps, symbols[], symbol_mappings opzionale per MT4/MT5 o cTrader demo; 201 |
-| PATCH | `/rules/{id}` | enabled, multiplier_bps, symbols[], symbol_mappings opzionale; modifiche mapping bloccate con copie/comandi attivi |
+| PATCH | `/rules/{id}` | enabled, multiplier_bps, symbols[], symbol_mappings, expected_version opzionali; modifiche mapping bloccate con copie/comandi attivi |
 | PUT | `/copy-pause` | paused boolean; sospende nuove aperture |
 | POST | `/paper-events` | event_id UUID, master_account_id, position_ref, kind, symbol, side, volume_micros; 202 nuovo, 200 replay |
 | GET | `/executions?cursor=...` | Esecuzioni con evento e regola, 50 per pagina |
@@ -61,6 +61,8 @@ Base URL `/api/v1`. JSON same-origin con cookie di sessione Laravel. Non è un'A
 | GET | `/admin/customers/{id}` | Identità pubblica, conteggi, piano/quota e stato rinnovo selezionati |
 | PATCH | `/admin/customers/{id}/copy-pause` | paused, expected_version, reason; pausa amministrativa con audit, email verificata e 10 richieste/minuto |
 | PATCH | `/admin/billing-providers/{code}` | enabled boolean per stripe/paypal/bancasella; audit e nessuna credenziale nel payload |
+
+Le risorse conto e regola espongono `config_version`, inizialmente `0`. Le PATCH `/accounts/{id}` e `/rules/{id}` accettano `expected_version`, intero da `0` a `4294967295`: il confronto avviene sulla risorsa del proprietario, sotto lock transazionale. Una versione superata restituisce `409` con `code: configuration_conflict`, senza modifiche o audit. Ogni PATCH accettata incrementa la versione, anche se non cambia valori; al massimo restituisce `409 configuration_version_exhausted`. `expected_version` è un controllo della richiesta e non viene persistito fra le impostazioni. `config_version` inviato dal client non può impostare il contatore. Le richieste legacy senza `expected_version` restano ammesse e incrementano il contatore, ma non ricevono la protezione dalle letture obsolete. Un conflitto richiede una nuova lettura e una decisione esplicita dell'utente; non reinviare automaticamente la bozza con una versione aggiornata.
 
 `symbol_mappings` sostituisce l'intera configurazione esplicita, per esempio `{"EURUSD":{"master":"EURUSD.m","follower":"EURUSD.a"}}`. Le chiavi ammesse sono EURUSD/GBPUSD, indipendenti dal filtro `symbols`; mantenere le chiavi inattive che si vogliono conservare. Campo omesso in PATCH conserva il mapping; `{}` lo azzera; null non è un input valido. Le coppie identità vengono normalizzate a default/null. Supporta due `terminal_demo` oppure due `ctrader_demo` HEDGED della stessa autorizzazione OAuth; paper e coppie miste rifiutano mapping non vuoti. Valute dei metadata devono provare la stessa famiglia per gli alias, con contratto e digits coincidenti. In cTrader ciò richiede `base_currency`/`quote_currency` esatte su entrambi i conti, `digits` uguali tra 0 e 10 e `lot_size` positivo e uguale. I nomi sono esatti, case-sensitive, max40 caratteri ASCII `[A-Za-z0-9_.#-]` e iniziano con la famiglia selezionata. Non sono ammessi mapping incrociati EURUSD→GBPUSD né inferenze automatiche di suffissi.
 
@@ -133,6 +135,12 @@ Le rotte del workspace nel gruppo protetto richiedono sessione autenticata e ver
 Per il replay riusare lo stesso UUID e payload. Per chiudere: nuovo UUID, `kind=close`, stesso master/position_ref/symbol/side/volume dell'apertura master. Solo chiusure complete. Invarianti: una apertura e una chiusura per posizione master; una esecuzione per evento/regola; un follower ha al massimo un master; niente catene e cicli.
 
 Il worker usa la configurazione corrente al momento dell'elaborazione. I destinatari sono fissati all'ingestione dell'apertura; una chiusura usa i destinatari originali e il volume follower aperto. Cambiare moltiplicatore dopo l'apertura non cambia il volume da chiudere. La UI espone il volume originale master per chiudere senza inversioni del rapporto o arrotondamenti.
+
+## Guida iniziale
+
+GET /setup-guide accetta source=paper|terminals|ctrader, default paper; un valore non valido produce 422. Richiede sessione autenticata corrente e restituisce risposte private/no-store: `{generated_at,source,progress:{completed,total,state},steps}`. Gli stati del percorso sono not_started, in_progress e configured. Il conteggio considera soltanto i passaggi required: quattro nel paper, sei nei demo. Gli step hanno key, status=complete|pending|attention, required, action interna e detail_code opzionale. Chiavi: email_verified, two_factor, connection (solo demo), account_pair, enabled_rule, copying_enabled, first_copy. L'email è obbligatoria solo nei demo e MFA è sempre consigliata.
+
+Il servizio usa soltanto dati del proprietario, conti distinti compatibili, binding dei collegamenti e regole con entrambi i genitori coerenti. I terminali richiedono heartbeat/lease e snapshot locale recente, non futuro, continuo e connesso; cTrader usa autorizzazione non revocata, token non nulli, lease/heartbeat e scadenza accesso validi. Una prima conferma storica richiede open simulated/filled con genitori coerenti del motore; revoche o pause correnti non cancellano quel fatto storico. Il DTO non contiene identità utente, login broker, token, segreti MFA, payload di snapshot o URL esterni. Le azioni sono codici di pagine interne, senza mutazioni automatiche. configured riguarda soltanto la checklist locale, non una garanzia di operatività del broker.
 
 ## Limite di posizioni del conto follower
 

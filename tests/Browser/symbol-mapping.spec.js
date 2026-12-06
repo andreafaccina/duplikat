@@ -1,6 +1,6 @@
 import { test, expect } from '@playwright/test';
 
-const account = (id, name, mode = 'terminal_demo') => ({ id, name, mode, platform: mode === 'ctrader_demo' ? 'ctrader' : 'mt5', broker: 'Demo broker', login: String(id), ctrader_connection_id: mode === 'ctrader_demo' ? 10 : null, status: 'active', currency: 'EUR', account_type: 'HEDGED', max_order_micros: 1000000, max_exposure_micros: 5000000 });
+const account = (id, name, mode = 'terminal_demo') => ({ id, config_version: 0, name, mode, platform: mode === 'ctrader_demo' ? 'ctrader' : 'mt5', broker: 'Demo broker', login: String(id), ctrader_connection_id: mode === 'ctrader_demo' ? 10 : null, status: 'active', currency: 'EUR', account_type: 'HEDGED', max_order_micros: 1000000, max_exposure_micros: 5000000 });
 const accounts = [account(1, 'Master'), account(2, 'Follower A'), account(3, 'Follower B'), account(4, 'Paper master', 'paper'), account(5, 'Paper follower', 'paper'), account(6, 'cTrader master', 'ctrader_demo'), account(7, 'cTrader follower', 'ctrader_demo')];
 const specification = (name, canonical) => ({ name, base_currency: canonical.slice(0, 3), quote_currency: 'USD', contract_size: '100000', digits: 5 });
 const optionsFor = (master = ['EURUSD'], follower = ['EURUSD.a'], locked = false) => ({ supported: true, mapping_locked: locked, symbols: [
@@ -24,7 +24,7 @@ async function mockApi(page, options = {}) {
         if (path === '/api/v1/rules' || /^\/api\/v1\/rules\/\d+$/.test(path)) {
             const body = request.postDataJSON();
             calls.saves.push({ method: request.method(), body });
-            if (request.method() === 'POST') rules = [...rules, { id: rules.length + 10, enabled: true, ...body }];
+            if (request.method() === 'POST') rules = [...rules, { id: rules.length + 10, config_version: 0, enabled: true, ...body }];
             else rules = rules.map(rule => rule.id === Number(path.split('/').pop()) ? { ...rule, ...body } : rule);
             return route.fulfill({ status: request.method() === 'POST' ? 201 : 200, json: rules.at(-1) });
         }
@@ -123,7 +123,7 @@ test('a late response for the previous follower cannot replace the current symbo
 });
 
 test('an active copy locks symbol choices while preserving multiplier and filter updates', async ({ page }) => {
-    const rules = [{ id: 11, master_account_id: 1, follower_account_id: 2, enabled: true, multiplier_bps: 10000, symbols: ['EURUSD', 'GBPUSD'], symbol_mappings: { EURUSD: { master: 'EURUSD', follower: 'EURUSD.a' } } }];
+    const rules = [{ id: 11, config_version: 0, master_account_id: 1, follower_account_id: 2, enabled: true, multiplier_bps: 10000, symbols: ['EURUSD', 'GBPUSD'], symbol_mappings: { EURUSD: { master: 'EURUSD', follower: 'EURUSD.a' } } }];
     const calls = await mockApi(page, { rules, mapping: () => optionsFor(['EURUSD'], ['EURUSD.a'], true) });
     await page.goto('/');
     await page.getByRole('button', { name: 'Impostazioni copia', exact: true }).click();
@@ -134,7 +134,7 @@ test('an active copy locks symbol choices while preserving multiplier and filter
     await page.getByRole('checkbox', { name: 'GBPUSD', exact: true }).uncheck();
     await page.getByRole('button', { name: 'Salva impostazioni', exact: true }).click();
     await expect(page.getByRole('dialog')).not.toBeVisible();
-    expect(calls.saves[0]).toEqual({ method: 'PATCH', body: { multiplier_bps: 20000, symbols: ['EURUSD'] } });
+    expect(calls.saves[0]).toEqual({ method: 'PATCH', body: { multiplier_bps: 20000, symbols: ['EURUSD'], expected_version: 0 } });
 });
 
 test('a failed symbol request blocks saving and retry requires a fresh explicit selection', async ({ page }) => {
@@ -154,7 +154,7 @@ test('a failed symbol request blocks saving and retry requires a fresh explicit 
 
 test('changing the filter preserves a saved mapping for the family that is currently excluded', async ({ page }) => {
     const saved = { EURUSD: { master: 'EURUSD', follower: 'EURUSD.a' }, GBPUSD: { master: 'GBPUSD', follower: 'GBPUSD.p' } };
-    const rules = [{ id: 11, master_account_id: 1, follower_account_id: 2, enabled: true, multiplier_bps: 10000, symbols: ['EURUSD', 'GBPUSD'], symbol_mappings: saved }];
+    const rules = [{ id: 11, config_version: 0, master_account_id: 1, follower_account_id: 2, enabled: true, multiplier_bps: 10000, symbols: ['EURUSD', 'GBPUSD'], symbol_mappings: saved }];
     const payload = optionsFor();
     payload.symbols[1].follower_symbols.push(specification('GBPUSD.p', 'GBPUSD'));
     const calls = await mockApi(page, { rules, mapping: () => payload });

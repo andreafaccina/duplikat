@@ -1,7 +1,7 @@
 import { test, expect } from '@playwright/test';
 
-const accounts = [{ id: 1, name: 'Master report', platform: 'mt5', mode: 'terminal_demo', status: 'active' }, { id: 2, name: 'Follower report', platform: 'mt4', mode: 'terminal_demo', status: 'active' }];
-const rules = [{ id: 7, master_account_id: 1, follower_account_id: 2, enabled: true, multiplier_bps: 10000, symbols: ['EURUSD'] }];
+const accounts = [{ id: 1, config_version: 0, name: 'Master report', platform: 'mt5', mode: 'terminal_demo', status: 'active' }, { id: 2, config_version: 0, name: 'Follower report', platform: 'mt4', mode: 'terminal_demo', status: 'active' }];
+const rules = [{ id: 7, config_version: 0, master_account_id: 1, follower_account_id: 2, enabled: true, multiplier_bps: 10000, symbols: ['EURUSD'] }];
 const canonical = query => {
     const filters = { source: query.get('source') || 'paper', date_from: query.get('date_from'), date_to: query.get('date_to'), status: query.get('status') || null };
     for (const key of ['account_id', 'rule_id']) if (query.get(key)) filters[key] = Number(query.get(key));

@@ -144,7 +144,7 @@ class ExecutionReportFilterTest extends TestCase
         $this->postJson('/api/v1/report-exports', [...$body, 'source_symbol' => 'EURUSD'])->assertConflict();
 
         $export = ReportExport::findOrFail($id);
-        $this->assertSame([...$this->base('terminals'), 'account_id' => $rule->follower_account_id, 'rule_id' => $rule->id, 'source_symbol' => 'EURUSD_m'], $export->filters);
+        $this->assertSameJsonObject([...$this->base('terminals'), 'account_id' => $rule->follower_account_id, 'rule_id' => $rule->id, 'source_symbol' => 'EURUSD_m'], $export->filters);
         (new GenerateReportExport($id, 1, $export->run_token))->handle(app(ReportExports::class));
         $rows = $this->csv($this->getJson('/api/v1/report-exports/'.$id.'/download')->assertOk()->streamedContent());
         $this->assertSame([(string) $selected->id], array_column($rows, 'id'));

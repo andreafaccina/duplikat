@@ -56,6 +56,21 @@ jobs:
           DB_PORT: 3306
           DB_USERNAME: duplikat
           DB_PASSWORD: test-only
+      - name: Verify concurrent MySQL invariants
+        if: matrix.database == 'mysql'
+        run: php artisan test --group=mysql-concurrency
+        env:
+          APP_ENV: testing
+          DB_CONNECTION: mysql
+          DB_DATABASE: duplikat_test
+          DB_HOST: 127.0.0.1
+          DB_PORT: 3306
+          DB_USERNAME: duplikat
+          DB_PASSWORD: test-only
+          DUPLIKAT_MYSQL_CONCURRENCY: '1'
+          CACHE_STORE: array
+          SESSION_DRIVER: array
+          MAIL_MAILER: array
       - run: npx playwright install --with-deps chromium
         if: matrix.database == 'sqlite'
       - run: npm run test:e2e

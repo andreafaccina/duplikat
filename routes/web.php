@@ -15,6 +15,7 @@ use App\Http\Controllers\OperationalAlertController;
 use App\Http\Controllers\PaperExecutionRecoveryController;
 use App\Http\Controllers\PasswordController;
 use App\Http\Controllers\ReportExportController;
+use App\Http\Controllers\SetupGuideController;
 use App\Http\Controllers\SymbolMappingController;
 use App\Http\Controllers\TerminalController;
 use App\Http\Controllers\TradingController;
@@ -69,6 +70,7 @@ Route::prefix('api/v1')->group(function () {
         Route::post('/ctrader/commands/{id}/retry', [CTraderController::class, 'retry'])->whereNumber('id');
         Route::post('/logout', [AuthController::class, 'logout']);
         Route::get('/overview', [TradingController::class, 'overview']);
+        Route::get('/setup-guide', [SetupGuideController::class, 'index'])->name('setup-guide.index');
         Route::get('/monitoring', [MonitoringController::class, 'index']);
         Route::get('/alerts', [OperationalAlertController::class, 'index']);
         Route::patch('/alerts/{id}/read', [OperationalAlertController::class, 'read'])->whereNumber('id');

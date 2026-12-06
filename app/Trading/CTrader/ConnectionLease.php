@@ -24,12 +24,16 @@ class ConnectionLease
         }, 3);
     }
 
+    /**
+     * MySQL can report no changed rows for a same-second renewal. A locking
+     * primary read distinguishes that no-op from a lease that is no longer ours.
+     */
     public function renew(int $connectionId, string $owner): void
     {
-        $count = CTraderConnection::whereKey($connectionId)->where('lease_owner', $owner)
-            ->where('lease_expires_at', '>', now())->where('status', '!=', 'revoked')
-            ->update(['lease_expires_at' => now()->addSeconds($this->lifetime()), 'last_heartbeat_at' => now()]);
-        if ($count !== 1) {
+        $lease = CTraderConnection::whereKey($connectionId)->where('lease_owner', $owner)
+            ->where('lease_expires_at', '>', now())->where('status', '!=', 'revoked');
+        $count = (clone $lease)->update(['lease_expires_at' => now()->addSeconds($this->lifetime()), 'last_heartbeat_at' => now()]);
+        if ($count !== 1 && ! (clone $lease)->where('lease_expires_at', '>', now())->lockForUpdate()->exists()) {
             throw new RuntimeException('ctrader_worker_lease_lost');
         }
     }

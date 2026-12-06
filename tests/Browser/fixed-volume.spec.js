@@ -1,7 +1,7 @@
 import { test, expect } from '@playwright/test';
 
-const accounts = [{ id: 1, name: 'Master', mode: 'paper', platform: 'paper', status: 'active' }, { id: 2, name: 'Follower', mode: 'paper', platform: 'paper', status: 'active' }];
-const existingRule = changes => ({ id: 11, master_account_id: 1, follower_account_id: 2, multiplier_bps: 25000, symbols: ['EURUSD', 'GBPUSD'], enabled: true, opening_policy: { sides: ['sell'], windows: null }, ...changes });
+const accounts = [{ id: 1, config_version: 0, name: 'Master', mode: 'paper', platform: 'paper', status: 'active' }, { id: 2, config_version: 0, name: 'Follower', mode: 'paper', platform: 'paper', status: 'active' }];
+const existingRule = changes => ({ id: 11, config_version: 0, master_account_id: 1, follower_account_id: 2, multiplier_bps: 25000, symbols: ['EURUSD', 'GBPUSD'], enabled: true, opening_policy: { sides: ['sell'], windows: null }, ...changes });
 
 async function mockSizing(page, options = {}) {
     let rules = options.rules || [], failSave = !!options.failSave;
@@ -13,7 +13,7 @@ async function mockSizing(page, options = {}) {
         if (path === '/api/v1/rules' || /^\/api\/v1\/rules\/\d+$/.test(path)) {
             const body = request.postDataJSON(); calls.saves.push({ method: request.method(), body });
             if (failSave) { failSave = false; return route.fulfill({ status: 422, json: { errors: { fixed_volume_micros: ['Controlla il lotto fisso prima di salvare.'] } } }); }
-            if (request.method() === 'POST') rules = [...rules, { id: 11, enabled: true, ...body }];
+            if (request.method() === 'POST') rules = [...rules, { id: 11, config_version: 0, enabled: true, ...body }];
             else rules = rules.map(rule => rule.id === Number(path.split('/').pop()) ? { ...rule, ...body } : rule);
             return route.fulfill({ status: request.method() === 'POST' ? 201 : 200, json: rules.at(-1) });
         }
@@ -62,16 +62,16 @@ test('legacy updates preserve sizing and changing a fixed rule back to multiplie
     await page.getByLabel('Direzioni consentite', { exact: true }).selectOption('buy');
     await page.getByRole('button', { name: 'Salva impostazioni', exact: true }).click();
     await expect(page.getByRole('dialog')).not.toBeVisible();
-    expect(calls.saves[0].body).toEqual({ multiplier_bps: 25000, symbols: ['EURUSD', 'GBPUSD'], opening_policy: { sides: ['buy'], windows: null } });
+    expect(calls.saves[0].body).toEqual({ multiplier_bps: 25000, symbols: ['EURUSD', 'GBPUSD'], opening_policy: { sides: ['buy'], windows: null }, expected_version: 0 });
     await page.getByRole('button', { name: 'ON', exact: true }).click();
     await expect(page.getByRole('button', { name: 'OFF', exact: true })).toBeVisible();
-    expect(calls.saves[1].body).toEqual({ enabled: false });
+    expect(calls.saves[1].body).toEqual({ enabled: false, expected_version: 0 });
     await page.getByRole('button', { name: 'Configura', exact: true }).click();
     await page.getByLabel('Dimensionamento volume', { exact: true }).selectOption('multiplier');
     await expect(page.getByLabel('Moltiplicatore volume', { exact: true })).toHaveValue('2.5');
     await page.getByRole('button', { name: 'Salva impostazioni', exact: true }).click();
     await expect(page.getByRole('dialog')).not.toBeVisible();
-    expect(calls.saves[2].body).toEqual({ multiplier_bps: 25000, symbols: ['EURUSD', 'GBPUSD'], fixed_volume_micros: null });
+    expect(calls.saves[2].body).toEqual({ multiplier_bps: 25000, symbols: ['EURUSD', 'GBPUSD'], fixed_volume_micros: null, expected_version: 0 });
     await expect(page.getByText('× 2.5000', { exact: true })).toBeVisible();
 });
 

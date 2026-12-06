@@ -16,6 +16,7 @@ use App\Services\EventIngestor;
 use App\Trading\CTrader\CTraderSymbolMapping;
 use App\Trading\OpeningPolicy;
 use App\Trading\Terminal\TerminalSymbolMapping;
+use Illuminate\Http\Exceptions\HttpResponseException;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\Rule;
@@ -88,17 +89,21 @@ class TradingController extends Controller
             'max_order_micros' => 'sometimes|required|integer|min:10000|max:100000000',
             'max_exposure_micros' => 'sometimes|required|integer|min:10000|max:1000000000',
             ...$this->positionLimitRules(),
+            ...$this->expectedVersionRules(),
         ]);
+        $expectedVersion = isset($data['expected_version']) ? (int) $data['expected_version'] : null;
+        unset($data['expected_version']);
         if (array_key_exists('max_open_positions', $data) && $data['max_open_positions'] !== null) {
             $data['max_open_positions'] = (int) $data['max_open_positions'];
         }
 
-        return $this->mutate($r, function () use ($r, $id, $data) {
-            $a = TradingAccount::where('user_id', $r->user()->id)->findOrFail($id);
+        return $this->mutate($r, function () use ($r, $id, $data, $expectedVersion) {
+            $a = TradingAccount::where('user_id', $r->user()->id)->lockForUpdate()->findOrFail($id);
+            $this->assertConfigurationVersion($a, $expectedVersion);
             if (($data['max_order_micros'] ?? $a->max_order_micros) > ($data['max_exposure_micros'] ?? $a->max_exposure_micros)) {
                 $this->invalid('Esposizione massima inferiore al limite per ordine.');
             }
-            $a->update($data);
+            $a->fill($data)->forceFill(['config_version' => $a->config_version + 1])->save();
             $this->audit($r, 'account.updated', ['account_id' => $a->id, 'changes' => $data]);
 
             return $a;
@@ -156,7 +161,10 @@ class TradingController extends Controller
             'symbols' => 'sometimes|required|array|min:1|max:2', 'symbols.*' => ['required', 'distinct', Rule::in(['EURUSD', 'GBPUSD'])],
             ...$this->mappingRules(),
             ...$this->openingPolicyRules(),
+            ...$this->expectedVersionRules(),
         ]);
+        $expectedVersion = isset($data['expected_version']) ? (int) $data['expected_version'] : null;
+        unset($data['expected_version']);
         if (array_key_exists('opening_policy', $data)) {
             $data['opening_policy'] = $this->normalizeOpeningPolicy($data['opening_policy']);
         }
@@ -164,8 +172,9 @@ class TradingController extends Controller
             $data['fixed_volume_micros'] = (int) $data['fixed_volume_micros'];
         }
 
-        return $this->mutate($r, function () use ($r, $id, $data, $entitlements) {
-            $rule = CopyRule::where('user_id', $r->user()->id)->findOrFail($id);
+        return $this->mutate($r, function () use ($r, $id, $data, $entitlements, $expectedVersion) {
+            $rule = CopyRule::where('user_id', $r->user()->id)->lockForUpdate()->findOrFail($id);
+            $this->assertConfigurationVersion($rule, $expectedVersion);
             $master = TradingAccount::where('user_id', $r->user()->id)->findOrFail($rule->master_account_id);
             $follower = TradingAccount::where('user_id', $r->user()->id)->findOrFail($rule->follower_account_id);
             if (array_key_exists('symbol_mappings', $data)) {
@@ -185,7 +194,7 @@ class TradingController extends Controller
                 $this->validateCopyEnvironment($master, $follower, $data['symbols'] ?? $rule->symbols,
                     array_key_exists('symbol_mappings', $data) ? ($data['symbol_mappings'] ?? []) : ($rule->symbol_mappings ?? []));
             }
-            $rule->update($data);
+            $rule->fill($data)->forceFill(['config_version' => $rule->config_version + 1])->save();
             $this->audit($r, 'rule.updated', ['rule_id' => $id, 'changes' => $data]);
 
             return $rule;
@@ -247,6 +256,33 @@ class TradingController extends Controller
     private function invalid(string $message): never
     {
         throw ValidationException::withMessages(['configuration' => $message]);
+    }
+
+    private function assertConfigurationVersion(TradingAccount|CopyRule $configuration, ?int $expectedVersion): void
+    {
+        if ($configuration->config_version >= 4294967295) {
+            throw new HttpResponseException(response()->json([
+                'message' => 'Il limite delle versioni di questa configurazione è stato raggiunto. Contatta l’assistenza.',
+                'code' => 'configuration_version_exhausted',
+            ], 409, ['Cache-Control' => 'private, no-store']));
+        }
+        if ($expectedVersion !== null && $expectedVersion !== $configuration->config_version) {
+            throw new HttpResponseException(response()->json([
+                'message' => 'La configurazione è cambiata. Ricarica i dati prima di salvare nuovamente.',
+                'code' => 'configuration_conflict',
+            ], 409, ['Cache-Control' => 'private, no-store']));
+        }
+    }
+
+    /** @return array<string, mixed> */
+    private function expectedVersionRules(): array
+    {
+        return ['expected_version' => ['bail', 'sometimes', 'required', 'integer', 'min:0', 'max:4294967295',
+            function (string $attribute, mixed $value, \Closure $fail): void {
+                if (is_bool($value) || is_float($value)) {
+                    $fail('La versione attesa deve essere un numero intero valido.');
+                }
+            }]];
     }
 
     /** @return array<string, mixed> */

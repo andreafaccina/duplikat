@@ -126,7 +126,7 @@ class FixedVolumeSizingTest extends TestCase
         $this->assertSame(225000, TerminalCommand::sole()->requested_volume_micros);
         $this->assertSame('225000', explode('|', $wire)[5]);
         $this->assertCount(12, explode('|', $wire));
-        $this->assertSame(['fixed_volume_micros' => 234567, 'multiplier_bps' => null], TerminalCommand::sole()->payload['sizing']);
+        $this->assertSameJsonObject(['fixed_volume_micros' => 234567, 'multiplier_bps' => null], TerminalCommand::sole()->payload['sizing']);
         $this->assertSame(1, BillingUsagePeriod::sole()->reserved_count);
     }
 
