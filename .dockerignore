@@ -8,6 +8,7 @@ storage/logs/*
 storage/framework/sessions/*
 storage/framework/views/*
 storage/framework/cache/data/*
+storage/app/report-exports
 database/*.sqlite*
 public/hot
 tests

@@ -46,7 +46,8 @@ class ExecutionReportRequest extends FormRequest
             'date_from' => ['required', 'string', 'date_format:Y-m-d'],
             'date_to' => ['required', 'string', 'date_format:Y-m-d', 'before_or_equal:9999-12-30'],
             'status' => ['nullable', 'string', Rule::in(ExecutionReports::statuses($source))],
-            'cursor' => $this->routeIs('execution-reports.export') ? ['prohibited'] : ['sometimes', 'string', 'max:2048'],
+            'cursor' => $this->routeIs('execution-reports.export', 'report-exports.store') ? ['prohibited'] : ['sometimes', 'string', 'max:2048'],
+            ...($this->routeIs('report-exports.store') ? ['idempotency_key' => ['required', 'uuid']] : []),
         ];
     }
 

@@ -4,6 +4,7 @@ namespace App\Services;
 
 use Brick\Math\BigDecimal;
 use Carbon\CarbonImmutable;
+use Generator;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Pagination\Cursor;
 use Illuminate\Support\Facades\DB;
@@ -72,13 +73,50 @@ class ExecutionReports
         return $value;
     }
 
+    public function watermark(string $source): int
+    {
+        return (int) DB::table($this->table($source))->useWritePdo()->max('id');
+    }
+
+    /**
+     * @param  array{source: string, date_from: string, date_to: string, status: ?string}  $filters
+     * @return Generator<int, list<array<string, int|string|null>>>
+     */
+    public function chunks(int $userId, array $filters, int $watermark, int $size = 500): Generator
+    {
+        $lastTime = null;
+        $lastId = null;
+        do {
+            $query = $this->query($userId, $filters)->useWritePdo()->where('ledger.id', '<=', $watermark);
+            if ($lastTime !== null) {
+                $query->where(function (Builder $after) use ($lastTime, $lastId): void {
+                    $after->where('ledger.created_at', '<', $lastTime)->orWhere(function (Builder $sameTime) use ($lastTime, $lastId): void {
+                        $sameTime->where('ledger.created_at', $lastTime)->where('ledger.id', '<', $lastId);
+                    });
+                });
+            }
+            $rows = $query->limit(max(1, min(500, $size)))->get();
+            if ($rows->isEmpty()) {
+                return;
+            }
+            $lastTime = $rows->last()->occurred_at;
+            $lastId = $rows->last()->id;
+            yield $rows->map(fn (stdClass $row): array => $this->row($row, $filters['source']))->all();
+        } while ($rows->count() === max(1, min(500, $size)));
+    }
+
+    private function table(string $source): string
+    {
+        return match ($source) {
+            'paper' => 'copy_executions', 'terminals' => 'terminal_commands', 'ctrader' => 'ctrader_commands',
+        };
+    }
+
     /** @param array{source: string, date_from: string, date_to: string, status: ?string} $filters */
     private function query(int $userId, array $filters): Builder
     {
         $source = $filters['source'];
-        $table = match ($source) {
-            'paper' => 'copy_executions', 'terminals' => 'terminal_commands', 'ctrader' => 'ctrader_commands',
-        };
+        $table = $this->table($source);
         $query = DB::table($table.' as ledger')->where('ledger.user_id', $userId);
         if ($source === 'paper') {
             $query->join('trade_events as event', 'event.id', '=', 'ledger.trade_event_id')

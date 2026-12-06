@@ -9,13 +9,14 @@ use App\Models\TerminalCopy;
 use App\Models\TerminalLink;
 use App\Models\User;
 use App\Services\Billing\Entitlements;
+use App\Trading\OpeningPolicy;
 use Brick\Math\BigDecimal;
 use Brick\Math\BigInteger;
 use Illuminate\Support\Str;
 
 class TerminalCoordinator
 {
-    public function __construct(private Entitlements $entitlements, private TerminalSymbolMapping $mapping) {}
+    public function __construct(private Entitlements $entitlements, private TerminalSymbolMapping $mapping, private OpeningPolicy $openingPolicy) {}
 
     /** @var list<int> */
     private array $plannedCommands = [];
@@ -105,12 +106,14 @@ class TerminalCoordinator
                 if ($pair && (! $sourceSpec || ! $targetSpec || ! $this->mapping->compatible($sourceSpec, $targetSpec, $pair['canonical'], $source['symbol'], $this->mapping->target($copy)))) {
                     $reason = 'symbol_specification_mismatch';
                 }
+                $reason ??= $this->openingPolicy->rejection($rule, $source['side']);
+                $reason ??= $rule->hasValidVolumeSizing() ? null : 'invalid_sizing_configuration';
                 if ($reason) {
                     $this->ignore($copy, $reason);
 
                     continue;
                 }
-                $volume = BigInteger::of($source['volume_micros'])->multipliedBy($rule->multiplier_bps)->quotient(10000)->toInt();
+                $volume = $rule->fixed_volume_micros ?? BigInteger::of($source['volume_micros'])->multipliedBy($rule->multiplier_bps)->quotient(10000)->toInt();
                 $step = (int) $targetSpec['lot_step_micros'];
                 $volume = intdiv($volume, $step) * $step;
                 if ($volume < $targetSpec['min_lot_micros'] || $volume > $targetSpec['max_lot_micros'] || $volume > $follower->account->max_order_micros) {
@@ -130,7 +133,9 @@ class TerminalCoordinator
                     continue;
                 }
                 $copy->update(['source_initial_volume_micros' => $source['volume_micros']]);
-                $this->queue($copy, $follower, 'open', $volume, ['symbol' => $this->mapping->target($copy), 'side' => $source['side'], 'ticket' => '0', 'stop_loss' => $source['stop_loss'], 'take_profit' => $source['take_profit'], 'magic' => 0]);
+                $this->queue($copy, $follower, 'open', $volume, ['symbol' => $this->mapping->target($copy), 'side' => $source['side'], 'ticket' => '0',
+                    'stop_loss' => $source['stop_loss'], 'take_profit' => $source['take_profit'], 'magic' => 0,
+                    'sizing' => ['fixed_volume_micros' => $rule->fixed_volume_micros, 'multiplier_bps' => $rule->fixed_volume_micros === null ? (int) $rule->multiplier_bps : null]]);
             }
         }
         TerminalCommand::where('user_id', $userId)->where('status', 'queued')->whereNotIn('id', $this->plannedCommands)
@@ -204,14 +209,14 @@ class TerminalCoordinator
         if ($kind === 'open' && $comparison) {
             $comparison['magic'] = 0;
         }
-        if ($queued && $comparison === $payload && $queued->requested_volume_micros === $volume && $queued->before_volume_micros === $copy->follower_volume_micros) {
+        if ($queued && $this->samePayload($comparison, $payload) && $queued->requested_volume_micros === $volume && $queued->before_volume_micros === $copy->follower_volume_micros) {
             $this->plannedCommands[] = $queued->id;
 
             return;
         }
         $queued?->update(['status' => 'cancelled', 'finished_at' => now()]);
         $prior = TerminalCommand::where('terminal_copy_id', $copy->id)->where('kind', $kind)->where('status', '!=', 'cancelled')->latest('id')->first();
-        if ($prior?->status === 'rejected' && $prior->payload === $payload && $prior->requested_volume_micros === $volume) {
+        if ($prior?->status === 'rejected' && $this->samePayload($prior->payload, $payload) && $prior->requested_volume_micros === $volume) {
             return;
         }
         $command = TerminalCommand::create([
@@ -225,6 +230,27 @@ class TerminalCoordinator
             $magic = 1000000000 + $command->id;
             $command->update(['magic' => $magic, 'payload' => [...$payload, 'magic' => $magic]]);
         }
+    }
+
+    private function samePayload(array $left, array $right): bool
+    {
+        if (count($left) !== count($right)) {
+            return false;
+        }
+        foreach ($left as $key => $value) {
+            if (! array_key_exists($key, $right)) {
+                return false;
+            }
+            if (is_array($value)) {
+                if (! is_array($right[$key]) || ! $this->samePayload($value, $right[$key])) {
+                    return false;
+                }
+            } elseif ($value !== $right[$key]) {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     private function remotePosition(TerminalCopy $copy, array $positions): ?array

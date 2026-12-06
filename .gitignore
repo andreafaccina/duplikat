@@ -20,6 +20,7 @@
 /public/storage
 /storage/*.key
 /storage/pail
+/storage/app/report-exports/
 /vendor
 _ide_helper.php
 Homestead.json

@@ -7,10 +7,12 @@ use App\Models\TerminalCommand;
 use App\Models\TerminalLink;
 use App\Models\User;
 use App\Services\Billing\Entitlements;
+use App\Trading\OpeningPolicy;
+use Brick\Math\BigInteger;
 
 class TerminalDelivery
 {
-    public function __construct(private Entitlements $entitlements, private TerminalSymbolMapping $mapping) {}
+    public function __construct(private Entitlements $entitlements, private TerminalSymbolMapping $mapping, private OpeningPolicy $openingPolicy) {}
 
     /** Caller holds the owner and link row locks; dispatch is committed before the command leaves Laravel. */
     public function claim(TerminalLink $link): ?string
@@ -31,8 +33,10 @@ class TerminalDelivery
         }
         if ($command->kind === 'open') {
             $owner = User::findOrFail($link->user_id);
-            if ($owner->copy_paused || $owner->admin_copy_paused) {
-                $reason = $owner->admin_copy_paused ? 'admin_copy_pause' : 'global_pause';
+            $reason = $owner->admin_copy_paused ? 'admin_copy_pause' : ($owner->copy_paused ? 'global_pause' : null);
+            $reason ??= $this->openingPolicy->rejection($command->copy->rule, $command->copy->side);
+            $reason ??= $command->copy->rule->hasValidVolumeSizing() ? null : 'invalid_sizing_configuration';
+            if ($reason) {
                 $command->update(['status' => 'cancelled', 'finished_at' => now(), 'error_code' => $reason]);
                 $command->copy->update(['status' => 'ignored']);
                 AuditEntry::create(['user_id' => $link->user_id, 'action' => 'terminal.copy_ignored',
@@ -79,6 +83,28 @@ class TerminalDelivery
         $targetSpec = collect($follower->snapshot->symbols)->firstWhere('name', $target);
         if (! $sourceSpec || ! $targetSpec || ! $this->mapping->compatible($sourceSpec, $targetSpec, $pair['canonical'], $copy->symbol, $target)) {
             return 'symbol_specification_mismatch';
+        }
+        if ($copy->source_initial_volume_micros < 1) {
+            return 'configuration_changed';
+        }
+        if (array_key_exists('sizing', $command->payload)) {
+            $sizing = $command->payload['sizing'];
+            if (! is_array($sizing) || count($sizing) !== 2 || ! array_key_exists('fixed_volume_micros', $sizing) || ! array_key_exists('multiplier_bps', $sizing)
+                || $sizing['fixed_volume_micros'] !== $rule->fixed_volume_micros
+                || $sizing['multiplier_bps'] !== ($rule->fixed_volume_micros === null ? (int) $rule->multiplier_bps : null)) {
+                return 'configuration_changed';
+            }
+        }
+        $volume = $rule->fixed_volume_micros ?? BigInteger::of($copy->source_initial_volume_micros)->multipliedBy($rule->multiplier_bps)->quotient(10000)->toInt();
+        $volume = intdiv($volume, $targetSpec['lot_step_micros']) * $targetSpec['lot_step_micros'];
+        if ($volume !== $command->requested_volume_micros) {
+            return 'configuration_changed';
+        }
+        if ($volume < $targetSpec['min_lot_micros'] || $volume > $targetSpec['max_lot_micros'] || $volume > $follower->account->max_order_micros) {
+            return 'volume_limit';
+        }
+        if (collect($follower->snapshot->positions)->sum('volume_micros') + $volume > $follower->account->max_exposure_micros) {
+            return 'max_exposure_exceeded';
         }
 
         return null;

@@ -11,6 +11,7 @@ use App\Models\CTraderSymbol;
 use App\Models\TradingAccount;
 use App\Models\User;
 use App\Services\Billing\Entitlements;
+use App\Trading\OpeningPolicy;
 use Brick\Math\BigInteger;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
@@ -19,7 +20,7 @@ use Throwable;
 
 class DemoCopier
 {
-    public function __construct(private ConnectionLease $leases, private Entitlements $entitlements, private CTraderSymbolMapping $mapping) {}
+    public function __construct(private ConnectionLease $leases, private Entitlements $entitlements, private CTraderSymbolMapping $mapping, private OpeningPolicy $openingPolicy) {}
 
     /** Authoritative snapshots, not replayed old execution events, drive the copier. */
     public function cycle(CTraderConnection $connection, DemoClientContract $client, string $token, string $leaseOwner): void
@@ -98,6 +99,8 @@ class DemoCopier
             || ($copy->target_symbol !== null && $copy->target_symbol !== $targetSymbol->name)) {
             $reason = 'configuration_changed';
         }
+        $reason ??= $this->openingPolicy->rejection($rule, $this->positionSide($source) === 1 ? 'buy' : 'sell');
+        $reason ??= $rule->hasValidVolumeSizing() ? null : 'invalid_sizing_configuration';
         if ($reason) {
             $this->ignore($copy, $reason);
 
@@ -202,7 +205,7 @@ class DemoCopier
                 $sourceSymbol = CTraderSymbol::where('trading_account_id', $master->id)->where('broker_symbol_id', $copy->source_broker_symbol_id)->first();
                 $targetSymbol = CTraderSymbol::where('trading_account_id', $currentFollower->id)->where('broker_symbol_id', $this->mapping->targetId($copy))->first();
                 if ($currentRule->user_id !== $connection->user_id || $currentRule->master_account_id !== $master->id || $currentRule->follower_account_id !== $currentFollower->id
-                    || ! $pair || $pair['follower'] !== $this->mapping->target($copy) || $currentRule->multiplier_bps !== $rule->multiplier_bps
+                    || ! $pair || $pair['follower'] !== $this->mapping->target($copy)
                     || (string) ($payload['symbolId'] ?? '') !== $this->mapping->targetId($copy) || $this->positionSide(['tradeData' => $payload]) !== $this->mapping->side($copy)
                     || $sourceSymbol?->name !== $copy->symbol || $targetSymbol?->name !== $this->mapping->target($copy)) {
                     $reason = 'configuration_changed';
@@ -210,9 +213,15 @@ class DemoCopier
                 if ($pair && (! $sourceSymbol || ! $targetSymbol || ! $this->mapping->compatible($sourceSymbol, $targetSymbol, $pair['canonical']))) {
                     $reason ??= 'symbol_specification_mismatch';
                 }
+                $reason ??= $currentRule->hasValidVolumeSizing() ? null : 'invalid_sizing_configuration';
+                if ($currentRule->fixed_volume_micros !== $rule->fixed_volume_micros
+                    || ($currentRule->fixed_volume_micros === null && $currentRule->multiplier_bps !== $rule->multiplier_bps)) {
+                    $reason ??= 'configuration_changed';
+                }
                 if ($reason === null && $this->openingVolume($copy, $currentRule, $sourceSymbol, $targetSymbol) !== (int) $payload['volume']) {
                     $reason = 'configuration_changed';
                 }
+                $reason ??= $this->openingPolicy->rejection($currentRule, $copy->source_side === 1 ? 'buy' : 'sell');
                 $reason ??= $this->riskRejection($currentFollower, $copy, (int) $payload['volume'], $positions);
                 if ($reason) {
                     $this->ignore($copy, $reason);
@@ -287,8 +296,10 @@ class DemoCopier
             || $targetSymbol->min_volume < 1 || $targetSymbol->max_volume < $targetSymbol->min_volume) {
             return null;
         }
-        $volume = BigInteger::of($copy->master_initial_volume)->multipliedBy($rule->multiplier_bps)
-            ->multipliedBy($targetSymbol->lot_size)->quotient(BigInteger::of(10000)->multipliedBy($sourceSymbol->lot_size));
+        $volume = $rule->fixed_volume_micros === null
+            ? BigInteger::of($copy->master_initial_volume)->multipliedBy($rule->multiplier_bps)
+                ->multipliedBy($targetSymbol->lot_size)->quotient(BigInteger::of(10000)->multipliedBy($sourceSymbol->lot_size))
+            : BigInteger::of($rule->fixed_volume_micros)->multipliedBy($targetSymbol->lot_size)->quotient(1000000);
         $volume = $volume->quotient($targetSymbol->step_volume)->multipliedBy($targetSymbol->step_volume);
         if ($volume->isLessThan($targetSymbol->min_volume) || $volume->isGreaterThan($targetSymbol->max_volume)) {
             return null;

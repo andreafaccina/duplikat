@@ -1,5 +1,11 @@
 # Schema database
 
+`report_exports` conserva proprietario, chiave richiesta/hash filtri, fonte/filtri immutabili, limite superiore ID, stato e generazione, token/lease del worker, disco/chiave file privati, righe/byte, errore pubblico e istanti di creazione/completamento/scadenza/pulizia. La chiave è unica per utente; indici separati supportano lista, ammissione delle richieste attive, scadenze, lease e pulizia rotante. La FK utente impedisce cancellazioni che perderebbero riferimenti ai file. Token, percorsi e metadati interni sono nascosti dal modello e assenti dal DTO. Il rollback non elimina un ledger popolato. I record e i riferimenti file restano dopo la pulizia per idempotenza e per ritentare la rimozione di un file scritto tardivamente.
+
+`copy_rules.fixed_volume_micros` è un intero nullable in micro-lotti follower (1 lotto = 1.000.000). NULL mantiene il moltiplicatore; 1..100.000.000 configura il lotto fisso. Non rappresenta denaro o rischio percentuale. Il rollback rifiuta la perdita di una configurazione fissa non nulla. Le posizioni mantengono i loro volumi iniziali per calcolare le chiusure successive.
+
+`copy_rules.opening_policy` è JSON nullable: SQL NULL significa nessun filtro aggiuntivo; altrimenti contiene `sides` e `windows`. Le direzioni sono un sottoinsieme non vuoto di buy/sell. `windows=null` non limita gli orari, altrimenti memorizza da 1 a 28 finestre UTC con giorno ISO 1..7 e minuti di inizio/fine. La validazione rifiuta sovrapposizioni e chiavi non previste; la scrittura ordina direzioni e finestre. Nessun backfill o indice JSON è necessario: la policy viene letta con la regola già caricata. Il rollback impedisce la perdita di una policy non nulla.
+
 users aggiunge admin_copy_paused boolean default false e admin_copy_pause_version unsigned integer default 0, non mass-assignable e visibili al proprio utente. Il blocco è indipendente da copy_paused e viene applicato alle nuove aperture nei tre motori. La migrazione inversa rifiuta la rimozione se esiste un blocco attivo o una versione già incrementata. L'audit sul destinatario registra l'amministratore, il motivo e la versione della modifica.
 
 copy_executions aggiunge dispatch_generation unsigned integer default 1, con cast e default corrispondenti nel modello. Ogni recupero paper incrementa il valore e lo salva nel nuovo job; payload preesistenti senza proprietà usano 1. Il rollback rifiuta di eliminare la colonna se un record ha generazione superiore a 1. Il ledger mantiene la stessa identità di esecuzione e i vecchi job falliti non vengono cancellati.
@@ -17,6 +23,7 @@ erDiagram
   users ||--o{ trade_events : owns
   users ||--o{ audit_entries : records
   users ||--o{ operational_alerts : receives
+  users ||--o{ report_exports : requests
   trading_accounts ||--o{ copy_rules : master_or_follower
   trading_accounts ||--o{ trade_events : publishes
   trade_events ||--o{ copy_executions : fans_out
@@ -29,13 +36,14 @@ erDiagram
 |---|---|---|
 | users | name, email, password hash, email_verified_at, auth_version, secret/pending secret MFA cifrati, contatore TOTP, recovery hash e nonce/scadenza enrollment, copy_paused | email unique; campi MFA/versione nascosti e non mass-assignable |
 | trading_accounts | user_id, platform, broker, login, name, mode=paper, currency=EUR, status, min/step/limits micros | identità unique user/platform/broker/login; user/id |
-| copy_rules | user_id, master_account_id, follower_account_id, multiplier_bps, symbols JSON, symbol_mappings JSON nullable, enabled | follower unique; user/master; mapping espliciti MT4/MT5 e cTrader demo |
+| copy_rules | user_id, master_account_id, follower_account_id, multiplier_bps, fixed_volume_micros nullable, symbols JSON, symbol_mappings/opening_policy JSON nullable, enabled | follower unique; user/master; mapping espliciti, filtri e dimensionamento nei tre motori |
 | trade_events | user_id, master_account_id, event_id UUID, payload_hash, position_ref, kind, symbol, side, volume_micros | user/event_id unique; master/position_ref/kind unique |
 | copy_executions | user_id, trade_event_id, copy_rule_id, status pending/simulated/rejected/failed, reason, volume_micros, processed_at | event/rule unique; user/id; user/status/created_at |
 | paper_positions | user_id, copy_rule_id, follower_account_id, position_ref, symbol, side, volume_micros, status | rule/position unique; follower/status |
 | audit_entries | user_id, action, context JSON, created_at | user/id |
 | operational_alerts | user/fingerprint, code/source/entity, severity/count, status pending/active/resolved, generation, first/last seen, activated/resolved/read/email_queued_at | user/fingerprint unique; indici user/status, user/activated/id e user/read/activated; nessun payload broker |
 | jobs, failed_jobs | standard Laravel database queue | queue e failed UUID |
+| report_exports | user/request_key, source/filters, watermark, status/generation, token/lease, disk/file_key, rows/bytes, timestamps/error_code | user/request_key unique; user/id, user/status/expires, status/lease, expires/id, cleanup/id; percorsi privati |
 | password_reset_tokens | email, token hash, created_at | un token attivo per email, scadenza e consumo monouso del broker |
 | sessions, cache | standard Laravel session e rate limiter/cache | tabelle infrastrutturali |
 | ctrader_connections | user_id, access/refresh token cifrati, expires_at, status, last_error, heartbeat, lease | un collegamento per user; token e lease_owner nascosti dall'API |

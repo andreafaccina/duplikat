@@ -14,3 +14,5 @@ Schedule::command('billing:renew-axerve --limit=100')->everyMinute()->withoutOve
 
 Schedule::command('alerts:scan --limit=100')->everyMinute()->withoutOverlapping(10)->onOneServer()
     ->when(fn (): bool => (bool) config('alerts.enabled'));
+
+Schedule::command('report-exports:prune --limit=100')->hourly()->withoutOverlapping(10)->onOneServer();

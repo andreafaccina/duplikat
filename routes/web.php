@@ -14,6 +14,7 @@ use App\Http\Controllers\MonitoringController;
 use App\Http\Controllers\OperationalAlertController;
 use App\Http\Controllers\PaperExecutionRecoveryController;
 use App\Http\Controllers\PasswordController;
+use App\Http\Controllers\ReportExportController;
 use App\Http\Controllers\SymbolMappingController;
 use App\Http\Controllers\TerminalController;
 use App\Http\Controllers\TradingController;
@@ -86,6 +87,12 @@ Route::prefix('api/v1')->group(function () {
             ->middleware('throttle:paper-recovery');
         Route::get('/execution-reports', [ExecutionReportController::class, 'index'])->name('execution-reports.index');
         Route::get('/execution-reports/export', [ExecutionReportController::class, 'export'])->middleware('throttle:execution-report-export')->name('execution-reports.export');
+        Route::get('/report-exports', [ReportExportController::class, 'index'])->name('report-exports.index');
+        Route::post('/report-exports', [ReportExportController::class, 'store'])->middleware('throttle:report-export-create')->name('report-exports.store');
+        Route::get('/report-exports/{id}/download', [ReportExportController::class, 'download'])->whereNumber('id')
+            ->middleware('throttle:report-export-control')->name('report-exports.download');
+        Route::post('/report-exports/{id}/cancel', [ReportExportController::class, 'cancel'])->whereNumber('id')
+            ->middleware('throttle:report-export-control')->name('report-exports.cancel');
         Route::get('/audit', [TradingController::class, 'auditEntries']);
     });
 });

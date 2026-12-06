@@ -14,6 +14,7 @@ use App\Models\User;
 use App\Services\Billing\Entitlements;
 use App\Services\EventIngestor;
 use App\Trading\CTrader\CTraderSymbolMapping;
+use App\Trading\OpeningPolicy;
 use App\Trading\Terminal\TerminalSymbolMapping;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -103,9 +104,13 @@ class TradingController extends Controller
         $data = $r->validate([
             'master_account_id' => 'required|integer', 'follower_account_id' => 'required|integer|different:master_account_id',
             'multiplier_bps' => 'required|integer|min:1|max:100000',
+            ...$this->fixedVolumeRules(),
             'symbols' => 'required|array|min:1|max:2', 'symbols.*' => ['required', 'distinct', Rule::in(['EURUSD', 'GBPUSD'])],
             ...$this->mappingRules(),
+            ...$this->openingPolicyRules(),
         ]);
+        $data['opening_policy'] = $this->normalizeOpeningPolicy($data['opening_policy'] ?? null);
+        $data['fixed_volume_micros'] = isset($data['fixed_volume_micros']) ? (int) $data['fixed_volume_micros'] : null;
         $rule = $this->mutate($r, function () use ($r, $data, $entitlements) {
             $accounts = [];
             foreach (['master_account_id', 'follower_account_id'] as $key) {
@@ -129,7 +134,7 @@ class TradingController extends Controller
                 throw ValidationException::withMessages(['plan' => 'Il piano non consente altre coppie master/follower attive. Disattiva una regola o cambia piano.']);
             }
             $rule = CopyRule::create([...$data, 'user_id' => $r->user()->id]);
-            $this->audit($r, 'rule.created', ['rule_id' => $rule->id]);
+            $this->audit($r, 'rule.created', ['rule_id' => $rule->id, 'opening_policy' => $data['opening_policy'], 'fixed_volume_micros' => $data['fixed_volume_micros']]);
 
             return $rule;
         });
@@ -141,9 +146,17 @@ class TradingController extends Controller
     {
         $data = $r->validate([
             'enabled' => 'sometimes|required|boolean', 'multiplier_bps' => 'sometimes|required|integer|min:1|max:100000',
+            ...$this->fixedVolumeRules(),
             'symbols' => 'sometimes|required|array|min:1|max:2', 'symbols.*' => ['required', 'distinct', Rule::in(['EURUSD', 'GBPUSD'])],
             ...$this->mappingRules(),
+            ...$this->openingPolicyRules(),
         ]);
+        if (array_key_exists('opening_policy', $data)) {
+            $data['opening_policy'] = $this->normalizeOpeningPolicy($data['opening_policy']);
+        }
+        if (array_key_exists('fixed_volume_micros', $data) && $data['fixed_volume_micros'] !== null) {
+            $data['fixed_volume_micros'] = (int) $data['fixed_volume_micros'];
+        }
 
         return $this->mutate($r, function () use ($r, $id, $data, $entitlements) {
             $rule = CopyRule::where('user_id', $r->user()->id)->findOrFail($id);
@@ -228,6 +241,46 @@ class TradingController extends Controller
     private function invalid(string $message): never
     {
         throw ValidationException::withMessages(['configuration' => $message]);
+    }
+
+    /** @return array<string, mixed> */
+    private function fixedVolumeRules(): array
+    {
+        return ['fixed_volume_micros' => ['bail', 'sometimes', 'nullable', 'integer', 'min:1', 'max:100000000',
+            function (string $attribute, mixed $value, \Closure $fail): void {
+                if (is_bool($value) || is_float($value)) {
+                    $fail('Il lotto fisso deve essere un numero intero di micro-lotti.');
+                }
+            }]];
+    }
+
+    /** @return array<string, mixed> */
+    private function openingPolicyRules(): array
+    {
+        return ['opening_policy' => ['sometimes', 'nullable', function (string $attribute, mixed $value, \Closure $fail): void {
+            if (! app(OpeningPolicy::class)->valid($value)) {
+                $fail('Specifica direzioni buy/sell e fino a 28 fasce UTC valide, senza sovrapposizioni nello stesso giorno.');
+            }
+        }]];
+    }
+
+    /** @param array{sides: list<string>, windows: list<array{day: int, start_minute: int, end_minute: int}>|null}|null $policy */
+    private function normalizeOpeningPolicy(?array $policy): ?array
+    {
+        if ($policy === null) {
+            return null;
+        }
+        $sides = in_array('buy', $policy['sides'], true) ? ['buy'] : [];
+        if (in_array('sell', $policy['sides'], true)) {
+            $sides[] = 'sell';
+        }
+        $windows = $policy['windows'];
+        if ($windows !== null) {
+            usort($windows, fn (array $first, array $second): int => [$first['day'], $first['start_minute'], $first['end_minute']]
+                <=> [$second['day'], $second['start_minute'], $second['end_minute']]);
+        }
+
+        return count($sides) === 2 && $windows === null ? null : ['sides' => $sides, 'windows' => $windows];
     }
 
     /** @return array<string, mixed> */

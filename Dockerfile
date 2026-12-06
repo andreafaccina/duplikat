@@ -16,6 +16,7 @@ WORKDIR /var/www/html
 COPY . .
 COPY --from=frontend /app/public/build public/build
 RUN composer install --no-dev --no-interaction --prefer-dist --optimize-autoloader \
+    && mkdir -p storage/app/report-exports \
     && chown -R www-data:www-data storage bootstrap/cache
 COPY infra/php.ini /usr/local/etc/php/conf.d/production.ini
 USER www-data

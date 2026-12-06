@@ -10,11 +10,12 @@ Il cockpit riprende l'organizzazione funzionale di trade-copier.com: conti, mast
 
 - Registrazione/login con sessione, CSRF, recupero password, verifica email e 2FA opzionale con app di autenticazione.
 - Conti paper con piattaforma prevista MT4, MT5, cTrader o generica.
-- Regole master/follower, moltiplicatore di volume, filtro simboli, limiti e sospensione.
+- Regole master/follower, moltiplicatore o lotto fisso, filtro simboli, limiti e sospensione.
+- Filtri BUY/SELL e fasce settimanali UTC delle nuove aperture, ricontrollati prima della consegna.
 - Aperture e chiusure complete, fanout, queue transazionale, deduplicazione eventi, replay e tracciamento posizioni.
 - Ledger delle esecuzioni e audit delle configurazioni con isolamento per proprietario.
 - Gestione clienti per amministratori e recupero esplicito delle esecuzioni paper fallite, con audit e protezione dai vecchi job.
-- Report attività per paper, MT4/MT5 e cTrader, con filtri UTC, paginazione ed esportazione CSV limitata.
+- Report attività per paper, MT4/MT5 e cTrader, con filtri UTC, paginazione, CSV immediato ed export privato in background.
 - Monitoraggio dei propri collegamenti, esiti incerti, attese prolungate, errori paper e tempi MT4/MT5 e cTrader misurati dal server.
 - Migrazioni, Docker Compose Linux, CI SQLite/MySQL e test backend/browser.
 
@@ -30,13 +31,35 @@ Nel **Registro operazioni**, una simulazione paper fallita per esaurimento dei t
 
 Il recupero riguarda esclusivamente il paper. Non reinvia operazioni MT4/MT5/cTrader, non forza esiti incerti e non cancella `failed_jobs`. Applicare le migrazioni e distribuire lo stesso codice a web e worker prima di usare queste funzioni. Il rollback rifiuta di eliminare generazioni recuperate o lo storico delle versioni di pausa amministrativa: conservare il ledger e usare una migrazione correttiva.
 
+## Diagnostica del server
+
+`php artisan system:check` verifica configurazione, connessione/schema/migrazioni database e compatibilità della coda transazionale. Mostra inoltre uno snapshot limitato delle code copy e notifications, con attese e reservation scadute. `--json` restituisce dati strutturati senza segreti; exit code 1 per errori, 0 per esito positivo o avvisi. Il comando non modifica configurazione, dati o code e non contatta broker, SMTP o provider di pagamento. Una coda vuota non dimostra che un worker sia attivo. Vedere il [runbook operativo](docs/operations.md).
+
+## Dimensionamento a lotto fisso
+
+Ogni regola può usare il **moltiplicatore del volume master** oppure un **lotto fisso follower**. Il lotto fisso è espresso in lotti, fino a sei decimali; il server usa micro-lotti interi e cTrader converte con la dimensione del lotto del simbolo follower. Lo step viene arrotondato per difetto; un risultato sotto il minimo broker viene rifiutato, senza aumentare il rischio arrotondando in alto. Limiti per ordine/esposizione, quota e filtri continuano ad applicarsi.
+
+Il cambio riguarda le nuove aperture. Chiusure parziali e complete continuano a usare i volumi originali della copia, anche dopo un cambio di dimensionamento. I connettori ricontrollano la configurazione prima della consegna; una richiesta già inviata può completarsi. Le regole precedenti mantengono il moltiplicatore. La migrazione inversa non elimina lotti fissi ancora configurati.
+
+## Direzioni e fasce delle nuove aperture
+
+Ogni regola può copiare entrambe le direzioni, solo BUY o solo SELL e limitare le nuove aperture a fasce settimanali **UTC**. Sono disponibili fino a 28 fasce, con giorno, inizio incluso e fine esclusa; `24:00` chiude il giorno. Per attraversare mezzanotte inserire una fascia per ciascun giorno. UTC non segue l'ora legale del browser o del broker.
+
+Le regole esistenti restano senza restrizioni. La valutazione usa l'orario server di elaborazione, con ricontrollo prima della consegna nei connettori demo. Le aperture escluse non vengono recuperate quando la fascia riapre. Chiusure, riduzioni e aggiornamenti SL/TP continuano; una richiesta broker già inviata può completarsi. Una configurazione memorizzata non valida blocca le nuove aperture e richiede correzione.
+
+Applicare la nuova migrazione `opening_policy` e aggiornare web e worker insieme prima di attivare i filtri. Il rollback non elimina configurazioni di filtro ancora presenti.
+
 ## Report delle attività
 
 La pagina **Report attività** consulta una fonte per volta: paper, comandi MT4/MT5 oppure comandi cTrader. I filtri comprendono periodo UTC, fino a 31 giorni inclusivi, e stato. Il periodo iniziale va dall'inizio del mese UTC a oggi. I risultati sono ordinati dal più recente, con cursore da 50 righe; il CSV usa tutti i risultati dei filtri applicati, fino a 10.000 righe. Un report più ampio viene rifiutato prima del download: restringere il periodo o lo stato. Sono consentiti cinque tentativi di esportazione al minuto per utente.
 
 Ogni riga riporta azione, stato, conti master/follower, simboli assegnati alla copia, lato e volume nel registro. Paper e MT4/MT5 mostrano lotti; cTrader mostra unità broker, senza ricostruire lotti storici dalle specifiche attuali. I comandi conservano il volume richiesto e le modifiche SL/TP non hanno un volume. La consultazione non calcola utili/perdite, non certifica fill broker e non reinvia operazioni. I nomi dei conti provengono dalla configurazione attuale, mentre i simboli delle copie demo usano i binding salvati all'apertura.
 
-Il report e il CSV verificano il proprietario anche sui dati collegati. Espongono campi selezionati senza payload, credenziali, login broker o errori interni. Il CSV UTF-8 include BOM, quoting standard e un TAB nei campi testuali con prefissi interpretabili come formule o controlli iniziali; il TAB fa parte del dato esportato. Le letture non creano snapshot permanenti del ledger; uno stato può cambiare durante la normale riconciliazione. Per esportazioni oltre il limite servirà un processo asincrono separato.
+Il report e il CSV verificano il proprietario anche sui dati collegati. Espongono campi selezionati senza payload, credenziali, login broker o errori interni. Il CSV UTF-8 include BOM, quoting standard e un TAB nei campi testuali con prefissi interpretabili come formule o controlli iniziali; il TAB fa parte del dato esportato. Il report immediato non crea snapshot permanenti del ledger; uno stato può cambiare durante la normale riconciliazione.
+
+Per gli storici più grandi, **Prepara CSV in background** accoda un export privato dei filtri applicati: fino a **100.000 righe e 64 MiB**, sempre su un periodo di massimo 31 giorni. Sono ammesse due richieste attive e cinque tentativi di creazione all'ora per utente. Richieste duplicate con la stessa chiave non creano altri job; gli export in attesa o in lavorazione si possono annullare. Un errore richiede una nuova richiesta, senza reinviare operazioni di trading.
+
+Il file è scaricabile soltanto dal proprietario con sessione corrente, entro 24 ore dalla richiesta. La scadenza blocca subito nuovi download; la cancellazione fisica è successiva e ripetuta dallo scheduler. La generazione usa blocchi di righe e un limite superiore ID registrato alla richiesta: stati e nomi sono letti durante il lavoro, quindi il file non è un'istantanea transazionale del database. Il worker `exports` è separato da `copy`; web, worker export e scheduler devono condividere il disco privato. Vedere il [runbook](docs/operations.md).
 
 ## Sicurezza account e invio email
 
@@ -226,7 +249,7 @@ Perimetro del motore:
 
 Con Docker Linux: impostare CTRADER_CONNECTION_ID in `.env`, poi `docker compose --profile ctrader up -d ctrader-worker`. La build Docker e i test MySQL vanno verificati in un ambiente Linux disponibile.
 
-**Stato del collaudo:** 587 test backend (4096 assert), 93 test browser e build frontend superati. Suite Go gateway/agent/integrazione superate negli incrementi precedenti; il codice Go non è cambiato. Handshake TLS/WebSocket con l'endpoint demo ufficiale già verificato senza autenticazione. L'utente deve ancora creare app e conti demo cTrader: non sono stati autenticati conti cTrader né inviati ordini a un broker. I test automatici verificano OAuth, cifratura, demo-only, isolamento utenti, lease, copia, alias, identità broker, cambi concorrenti delle specifiche, perdita di risposte, fill parziali, rischio, misure server, avvisi quota/rinnovi ed email obsolete, report/CSV, gestione clienti, sospensioni amministrative e recupero paper tramite risposte controllate. La UI copre anche risposte ritardate dopo revoca del ruolo o della sessione. L'integrazione Go usa vere connessioni HTTP/SSE con Laravel simulato: il follower riceve il comando senza un ulteriore upload proprio, poi conferma la ricevuta una sola volta. Il prossimo passo esterno è il collaudo con due demo reali e confronto degli esiti anche da cTrader. I test database locali usano SQLite; il collaudo MySQL resta da eseguire. Il race detector Go non è stato eseguito su questo Windows privo di toolchain CGO/GCC; è previsto nel job CI Linux, la cui esecuzione remota non è verificata.
+**Stato del collaudo:** 792 test backend (5060 assert), 116 test browser e build frontend superati. Suite Go gateway/agent/integrazione superate negli incrementi precedenti; il codice Go non è cambiato. Handshake TLS/WebSocket con l'endpoint demo ufficiale già verificato senza autenticazione. L'utente deve ancora creare app e conti demo cTrader: non sono stati autenticati conti cTrader né inviati ordini a un broker. I test automatici verificano OAuth, cifratura, demo-only, isolamento utenti, lease, copia, alias, identità broker, cambi concorrenti delle specifiche, perdita di risposte, fill parziali, rischio, misure server, avvisi quota/rinnovi ed email obsolete, report/CSV, gestione clienti, sospensioni amministrative, recupero paper, filtri BUY/SELL/UTC e lotto fisso tramite risposte controllate. Gli export asincroni verificano idempotenza, limiti, scadenze, cancellazioni concorrenti, perdita della conferma dopo il commit e percorsi privati con link simbolici. La diagnostica è verificata con schema e code locali, inclusi errori redatti e assenza di scritture. La UI copre anche risposte ritardate dopo revoca del ruolo o della sessione. L'integrazione Go usa vere connessioni HTTP/SSE con Laravel simulato: il follower riceve il comando senza un ulteriore upload proprio, poi conferma la ricevuta una sola volta. Il prossimo passo esterno è il collaudo con due demo reali e confronto degli esiti anche da cTrader. I test database locali usano SQLite; il collaudo MySQL resta da eseguire. Il race detector Go non è stato eseguito su questo Windows privo di toolchain CGO/GCC; è previsto nel job CI Linux, la cui esecuzione remota non è verificata.
 
 ## Analisi e architettura
 
