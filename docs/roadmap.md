@@ -19,7 +19,8 @@ Questa lista descrive lo stato e le evoluzioni previste. Sono implementati il mo
 | Implementato, da estendere | Amministrazione clienti | Ricerca/dettaglio e pausa amministrativa con audit/versione; restano ruoli granulari e ulteriori strumenti di supporto |
 | Implementato sui dati locali | Guida iniziale | Percorsi paper/MT4-MT5/cTrader, sicurezza, conti/regole, collegamenti e prima conferma; nessuna operazione automatica o certificazione broker |
 | Implementato per conti e regole | Modifiche concorrenti delle impostazioni | Versione della configurazione, conflitto sulle letture obsolete e ricarica esplicita della bozza; i client API legacy devono inviare expected_version per attivare la protezione |
-| Report ed export asincrono implementati, da estendere | Reporting e configurazioni avanzate | Filtri fonte/data/stato/conto/regola/simbolo, CSV immediato e privato in background; direzioni/fasce UTC nelle regole; restano risultati economici dai fill broker, template, gruppi e collaudo carico/storage condiviso |
+| Implementato per impostazioni portabili | Modelli personali | Fino a 20 modelli per utente, con dimensionamento/simboli/filtri; applicazione esplicita alla bozza, conti e mapping esclusi, nessuna attivazione automatica |
+| Report ed export asincrono implementati, da estendere | Reporting e configurazioni avanzate | Filtri fonte/data/stato/conto/regola/simbolo, CSV immediato e privato in background; direzioni/fasce UTC nelle regole; restano risultati economici dai fill broker, gruppi e collaudo carico/storage condiviso |
 
 ## Piani e pagamenti: requisiti richiesti
 

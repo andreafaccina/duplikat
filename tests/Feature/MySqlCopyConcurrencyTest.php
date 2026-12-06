@@ -8,13 +8,16 @@ use App\Models\AuditEntry;
 use App\Models\BillingPlan;
 use App\Models\CopyExecution;
 use App\Models\CopyRule;
+use App\Models\CopyRuleTemplate;
 use App\Models\TradingAccount;
 use App\Models\User;
 use App\Services\Billing\Entitlements;
 use App\Services\EventIngestor;
 use App\Services\ReportExports;
+use App\Services\RuleTemplates;
 use App\Trading\PaperAdapter;
 use Carbon\CarbonImmutable;
+use Illuminate\Database\Eloquent\Factories\Sequence;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Foundation\Testing\RefreshDatabaseState;
 use Illuminate\Http\Exceptions\HttpResponseException;
@@ -26,6 +29,7 @@ use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
+use Illuminate\Validation\ValidationException;
 use PHPUnit\Framework\Attributes\Group;
 use RuntimeException;
 use Tests\TestCase;
@@ -148,6 +152,38 @@ class MySqlCopyConcurrencyTest extends TestCase
         $this->assertDatabaseCount('jobs', 0);
     }
 
+    public function test_parallel_template_creations_cannot_exceed_the_personal_limit(): void
+    {
+        $owner = User::factory()->create();
+        CopyRuleTemplate::factory()->count(19)->sequence(fn (Sequence $sequence): array => ['name' => 'Seed model '.$sequence->index])->create(['user_id' => $owner->id]);
+
+        $results = $this->contend($owner->id, 'template_cap', 0, 0);
+
+        $this->assertSame(['created', 'template_limit'], $this->statuses($results));
+        $this->assertDatabaseCount('copy_rule_templates', 20);
+        $this->assertDatabaseCount('audit_entries', 1);
+        $this->assertDatabaseHas('audit_entries', ['user_id' => $owner->id, 'action' => 'rule_template.created']);
+        $this->assertDatabaseCount('copy_rules', 0);
+        $this->assertDatabaseCount('jobs', 0);
+        $this->assertDatabaseCount('billing_usages', 0);
+    }
+
+    public function test_parallel_identical_template_requests_create_one_model_and_one_audit(): void
+    {
+        $owner = User::factory()->create();
+
+        $results = $this->contend($owner->id, 'template_replay', 0, 0);
+
+        $this->assertSame(['created', 'replayed'], $this->statuses($results));
+        $this->assertSame($results[1]['id'], $results[2]['id']);
+        $this->assertDatabaseCount('copy_rule_templates', 1);
+        $this->assertDatabaseHas('copy_rule_templates', ['user_id' => $owner->id, 'name' => 'Concurrent template']);
+        $this->assertDatabaseCount('audit_entries', 1);
+        $this->assertDatabaseHas('audit_entries', ['user_id' => $owner->id, 'action' => 'rule_template.created']);
+        $this->assertDatabaseCount('copy_rules', 0);
+        $this->assertDatabaseCount('jobs', 0);
+    }
+
     /** @return array{User, CopyExecution, CopyExecution} */
     private function paperExecutions(?int $cap): array
     {
@@ -217,6 +253,8 @@ class MySqlCopyConcurrencyTest extends TestCase
                 $result = ['status' => CopyExecution::findOrFail($id)->status];
             } elseif (in_array($action, ['account_config', 'rule_config'], true)) {
                 $result = self::editConfiguration($action, $id, $ownerId, $actor);
+            } elseif (in_array($action, ['template_cap', 'template_replay'], true)) {
+                $result = self::createTemplate($action, $ownerId, $actor);
             } else {
                 $accepted = app(ReportExports::class)->request($ownerId, ['source' => 'paper', 'date_from' => '2026-12-01', 'date_to' => '2026-12-31', 'status' => null], $key);
                 $result = ['id' => $accepted['export']['id'], 'replayed' => $accepted['replayed']];
@@ -229,6 +267,26 @@ class MySqlCopyConcurrencyTest extends TestCase
         } catch (Throwable $exception) {
             return ['error' => $exception::class];
         }
+    }
+
+    /** @return array{status: string, id?: int} */
+    private static function createTemplate(string $action, int $ownerId, string $actor): array
+    {
+        try {
+            $accepted = app(RuleTemplates::class)->create($ownerId, [
+                'name' => $action === 'template_replay' ? 'Concurrent template' : 'Parallel '.$actor,
+                'multiplier_bps' => 10000, 'fixed_volume_micros' => null,
+                'symbols' => ['EURUSD'], 'opening_policy' => null,
+            ]);
+        } catch (ValidationException $exception) {
+            if ($action !== 'template_cap' || ! array_key_exists('templates', $exception->errors())) {
+                throw $exception;
+            }
+
+            return ['status' => 'template_limit'];
+        }
+
+        return ['status' => $accepted['replayed'] ? 'replayed' : 'created', 'id' => $accepted['template']['id']];
     }
 
     /** @return array{status: string, value?: int} */

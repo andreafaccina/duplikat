@@ -30,6 +30,9 @@ Base URL `/api/v1`. JSON same-origin con cookie di sessione Laravel. Non è un'A
 | PATCH | `/accounts/{id}` | status (active/paused), max_order_micros, max_exposure_micros, expected_version opzionale |
 | POST | `/rules` | master_account_id, follower_account_id, multiplier_bps, symbols[], symbol_mappings opzionale per MT4/MT5 o cTrader demo; 201 |
 | PATCH | `/rules/{id}` | enabled, multiplier_bps, symbols[], symbol_mappings, expected_version opzionali; modifiche mapping bloccate con copie/comandi attivi |
+| GET | `/rule-templates` | Modelli personali, al massimo 20; `{data: [...], limit: 20}` ordinati per nome/id |
+| POST | `/rule-templates` | name, multiplier_bps, fixed_volume_micros, symbols, opening_policy; 201 nuovo / 200 stesso nome e impostazioni; 30 richieste/ora per utente |
+| DELETE | `/rule-templates/{id}` | Elimina il solo modello personale; 204, 404 se assente/altrui; 30 richieste/minuto per utente |
 | PUT | `/copy-pause` | paused boolean; sospende nuove aperture |
 | POST | `/paper-events` | event_id UUID, master_account_id, position_ref, kind, symbol, side, volume_micros; 202 nuovo, 200 replay |
 | GET | `/executions?cursor=...` | Esecuzioni con evento e regola, 50 per pagina |
@@ -135,6 +138,14 @@ Le rotte del workspace nel gruppo protetto richiedono sessione autenticata e ver
 Per il replay riusare lo stesso UUID e payload. Per chiudere: nuovo UUID, `kind=close`, stesso master/position_ref/symbol/side/volume dell'apertura master. Solo chiusure complete. Invarianti: una apertura e una chiusura per posizione master; una esecuzione per evento/regola; un follower ha al massimo un master; niente catene e cicli.
 
 Il worker usa la configurazione corrente al momento dell'elaborazione. I destinatari sono fissati all'ingestione dell'apertura; una chiusura usa i destinatari originali e il volume follower aperto. Cambiare moltiplicatore dopo l'apertura non cambia il volume da chiudere. La UI espone il volume originale master per chiudere senza inversioni del rapporto o arrotondamenti.
+
+## Modelli personali delle impostazioni
+
+I tre endpoint `/rule-templates` usano la sessione corrente e il proprietario autenticato. Un modello è immutabile e il DTO contiene soltanto `id`, `name`, `multiplier_bps`, `fixed_volume_micros`, `symbols`, `opening_policy` e `created_at`. Nessun conto, mapping broker, flag di attivazione, versione della regola o segreto viene memorizzato nel modello. Campi aggiuntivi nel POST vengono rifiutati con 422.
+
+Il POST riceve un nome di massimo 80 caratteri e le impostazioni portabili complete; `fixed_volume_micros` e `opening_policy` possono essere null. I simboli vengono ordinati e le fasce UTC normalizzate. Il nome è confrontato dopo trim e conversione in minuscolo Unicode, indipendentemente dalla collation del database. Con un modello ancora esistente, stesso nome normalizzato e stesse impostazioni restituiscono 200 `{template: DTO, replayed: true}`; un nuovo modello restituisce 201 con `replayed: false`. Lo stesso nome con contenuto diverso restituisce 422 su `name`. Le chiavi e le impronte interne non sono esposte.
+
+Sono ammessi 20 modelli per proprietario; il superamento risponde 422 su `templates`. Replay e limite vengono valutati sotto lock del proprietario, con audit atomico per creazione ed eliminazione. Eliminare un modello permette un nuovo utilizzo del nome e non modifica regole, conti o bozza. Non esiste un endpoint di applicazione operativa: il browser precompila la bozza, poi invia una normale richiesta `/rules`, soggetta ai limiti del piano e alla versione della regola. Gli endpoint non inviano ordini e non consumano quota trade.
 
 ## Guida iniziale
 

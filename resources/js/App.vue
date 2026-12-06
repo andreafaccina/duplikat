@@ -186,14 +186,15 @@ const openingPolicyValue = computed(() => openingDraft.direction === 'both' && !
 });
 function addOpeningWindow() { if (openingDraft.windows.length < 28) openingDraft.windows.push({ key: ++openingWindowId, day: 1, start: '08:00', end: '20:00' }); }
 function resetOpeningDraft(force = false) { invalidSavedOpeningPolicy.value = false; forcedOpeningPolicyReset.value = force; Object.assign(openingDraft, { direction: 'both', limited: false, windows: [] }); }
-function loadOpeningDraft(policy) {
-    savedOpeningPolicy.value = policy ?? null; resetOpeningDraft();
-    if (!validOpeningPolicy(savedOpeningPolicy.value)) { invalidSavedOpeningPolicy.value = true; return; }
+function populateOpeningDraft(policy, force = false) {
+    resetOpeningDraft(force);
+    if (!validOpeningPolicy(policy)) { invalidSavedOpeningPolicy.value = true; return; }
     if (!policy) return;
     openingDraft.direction = policy.sides.length === 2 ? 'both' : policy.sides[0];
     openingDraft.limited = policy.windows !== null;
     openingDraft.windows = (policy.windows || []).map(window => ({ key: ++openingWindowId, day: window.day, start: openingTime(window.start_minute), end: openingTime(window.end_minute) }));
 }
+function loadOpeningDraft(policy) { savedOpeningPolicy.value = policy ?? null; populateOpeningDraft(savedOpeningPolicy.value); }
 const openingPolicySummary = copyRule => {
     const policy = copyRule.opening_policy ?? null;
     if (!validOpeningPolicy(policy)) return ['Filtri aperture da verificare'];
@@ -205,6 +206,94 @@ const ruleMappingDraft = reactive({ EURUSD: { master: '', follower: '' }, GBPUSD
 let ruleMappingRequestVersion = 0;
 const event = reactive({ master_account_id: '', position_ref: '', symbol: 'EURUSD', side: 'buy', lots: 0.1 });
 const symbols = ['EURUSD', 'GBPUSD'];
+const ruleTemplates = ref([]), ruleTemplatesOpen = ref(false), ruleTemplatesLoaded = ref(false), ruleTemplatesLoading = ref(false);
+const ruleTemplateBusy = ref(false), ruleTemplateSelected = ref(''), ruleTemplateName = ref(''), ruleTemplateError = ref(''), ruleTemplateNotice = ref('');
+let ruleTemplatesRequestVersion = 0, ruleTemplateActionVersion = 0;
+const validPortableRule = value => value && typeof value === 'object' && Number.isInteger(value.multiplier_bps) && value.multiplier_bps >= 1 && value.multiplier_bps <= 100000
+    && (value.fixed_volume_micros === null || (Number.isInteger(value.fixed_volume_micros) && value.fixed_volume_micros >= 1 && value.fixed_volume_micros <= 100000000))
+    && Array.isArray(value.symbols) && value.symbols.length >= 1 && value.symbols.length <= symbols.length && new Set(value.symbols).size === value.symbols.length && value.symbols.every(symbol => symbols.includes(symbol))
+    && Object.hasOwn(value, 'opening_policy') && validOpeningPolicy(value.opening_policy);
+const validRuleTemplate = value => value && typeof value === 'object' && !Array.isArray(value) && Object.keys(value).length === 7
+    && ['id', 'name', 'multiplier_bps', 'fixed_volume_micros', 'symbols', 'opening_policy', 'created_at'].every(key => Object.hasOwn(value, key))
+    && Number.isSafeInteger(value.id) && value.id > 0 && typeof value.name === 'string' && value.name.trim().length > 0 && [...value.name].length <= 80
+    && typeof value.created_at === 'string' && !Number.isNaN(Date.parse(value.created_at)) && validPortableRule(value);
+const portableRuleDraft = computed(() => {
+    const multiplier = Number(rule.multiplier), bps = Math.round(multiplier * 10000);
+    const value = { multiplier_bps: bps, fixed_volume_micros: ruleSizing.mode === 'fixed' ? fixedVolumeMicros(ruleSizing.fixedLots) : null, symbols: [...rule.symbols], opening_policy: openingPolicyValue.value };
+    return !openingPolicyError.value && !fixedSizingError.value && Number.isFinite(multiplier) && Math.abs(multiplier * 10000 - bps) < 0.0000001 && validPortableRule(value) ? value : null;
+});
+const selectedRuleTemplate = computed(() => ruleTemplates.value.find(item => String(item.id) === ruleTemplateSelected.value) || null);
+const ruleTemplateDraftError = computed(() => openingPolicyError.value || fixedSizingError.value || (!rule.symbols.length ? 'Scegli almeno un simbolo per salvare un modello.' : !portableRuleDraft.value ? 'Verifica il dimensionamento prima di salvare un modello.' : ''));
+const validRuleTemplateName = computed(() => ruleTemplateName.value.trim().length > 0 && [...ruleTemplateName.value.trim()].length <= 80);
+function clearRuleTemplates() {
+    ruleTemplatesRequestVersion++; ruleTemplateActionVersion++;
+    ruleTemplates.value = []; ruleTemplatesOpen.value = false; ruleTemplatesLoaded.value = false; ruleTemplatesLoading.value = false; ruleTemplateBusy.value = false;
+    ruleTemplateSelected.value = ''; ruleTemplateName.value = ''; ruleTemplateError.value = ''; ruleTemplateNotice.value = '';
+}
+async function toggleRuleTemplates() {
+    ruleTemplatesOpen.value = !ruleTemplatesOpen.value;
+    if (ruleTemplatesOpen.value && !ruleTemplatesLoaded.value && !ruleTemplatesLoading.value) await loadRuleTemplates();
+}
+async function loadRuleTemplates() {
+    if (panel.value !== 'rule' || !user.value || ruleTemplatesLoading.value || ruleTemplateBusy.value) return;
+    const context = configurationContext('rule', editId.value), version = ++ruleTemplatesRequestVersion;
+    const current = () => context.formCurrent() && version === ruleTemplatesRequestVersion;
+    ruleTemplatesLoading.value = true; ruleTemplateError.value = ''; ruleTemplateNotice.value = '';
+    try {
+        const result = await api('/rule-templates');
+        if (!current()) return;
+        if (!Array.isArray(result?.data) || result.limit !== 20 || result.data.length > 20 || !result.data.every(validRuleTemplate) || new Set(result.data.map(item => item.id)).size !== result.data.length) throw new Error('invalid rule templates');
+        ruleTemplates.value = JSON.parse(JSON.stringify(result.data)); ruleTemplatesLoaded.value = true;
+        if (!selectedRuleTemplate.value) ruleTemplateSelected.value = '';
+    } catch (failure) {
+        if (!context.ownerCurrent()) return;
+        if (failure.status === 401) user.value = null;
+        else if (current()) ruleTemplateError.value = 'Impossibile caricare i modelli. La bozza è conservata; puoi riprovare o continuare con la regola.';
+    } finally { if (current()) ruleTemplatesLoading.value = false; }
+}
+function applyRuleTemplate() {
+    const item = selectedRuleTemplate.value;
+    if (panel.value !== 'rule' || !validRuleTemplate(item) || busy.value || ruleTemplateBusy.value || ruleTemplatesLoading.value || configurationBlocked.value) return;
+    rule.multiplier = item.multiplier_bps / 10000; rule.symbols = [...item.symbols];
+    Object.assign(ruleSizing, { mode: item.fixed_volume_micros === null ? 'multiplier' : 'fixed', fixedLots: item.fixed_volume_micros === null ? '0.10' : fixedLotsText(item.fixed_volume_micros) });
+    populateOpeningDraft(item.opening_policy === null ? null : JSON.parse(JSON.stringify(item.opening_policy)), true);
+    ruleTemplateError.value = ''; ruleTemplateNotice.value = 'Modello applicato alla bozza. Premi Salva impostazioni per applicare le modifiche alla regola.';
+}
+async function saveRuleTemplate() {
+    if (panel.value !== 'rule' || !user.value || busy.value || ruleTemplateBusy.value || ruleTemplatesLoading.value || !validRuleTemplateName.value || !portableRuleDraft.value) return;
+    const context = configurationContext('rule', editId.value), version = ++ruleTemplateActionVersion;
+    const current = () => context.formCurrent() && version === ruleTemplateActionVersion;
+    const payload = JSON.parse(JSON.stringify({ name: ruleTemplateName.value.trim(), ...portableRuleDraft.value }));
+    ruleTemplatesRequestVersion++; ruleTemplateBusy.value = true; ruleTemplateError.value = ''; ruleTemplateNotice.value = '';
+    try {
+        const result = await api('/rule-templates', 'POST', payload);
+        if (!current()) return;
+        if (!validRuleTemplate(result?.template) || typeof result.replayed !== 'boolean') throw new Error('invalid saved rule template');
+        ruleTemplates.value = [result.template, ...ruleTemplates.value.filter(item => item.id !== result.template.id)]; ruleTemplateSelected.value = String(result.template.id);
+        ruleTemplateNotice.value = result.replayed ? 'Questo modello era già salvato. La regola e la bozza sono invariate.' : 'Modello salvato. La regola e la bozza sono invariate.';
+    } catch (failure) {
+        if (!context.ownerCurrent()) return;
+        if (failure.status === 401) user.value = null;
+        else if (current()) ruleTemplateError.value = failure.status === 422 ? 'Modello non salvato. Verifica nome e impostazioni: sono consentiti fino a 20 modelli e lo stesso nome deve avere le stesse impostazioni.' : 'Impossibile salvare il modello. La bozza è conservata; riprova quando vuoi.';
+    } finally { if (current()) ruleTemplateBusy.value = false; }
+}
+async function deleteRuleTemplate() {
+    const item = selectedRuleTemplate.value;
+    if (panel.value !== 'rule' || !user.value || !validRuleTemplate(item) || busy.value || ruleTemplateBusy.value || ruleTemplatesLoading.value) return;
+    const context = configurationContext('rule', editId.value), version = ++ruleTemplateActionVersion;
+    const current = () => context.formCurrent() && version === ruleTemplateActionVersion;
+    ruleTemplatesRequestVersion++; ruleTemplateBusy.value = true; ruleTemplateError.value = ''; ruleTemplateNotice.value = '';
+    try {
+        await api(`/rule-templates/${item.id}`, 'DELETE');
+        if (!current()) return;
+        ruleTemplates.value = ruleTemplates.value.filter(template => template.id !== item.id); ruleTemplateSelected.value = '';
+        ruleTemplateNotice.value = 'Modello eliminato. La regola e la bozza sono invariate.';
+    } catch (failure) {
+        if (!context.ownerCurrent()) return;
+        if (failure.status === 401) user.value = null;
+        else if (current()) ruleTemplateError.value = 'Impossibile eliminare il modello. La bozza è conservata; aggiorna l’elenco o riprova quando vuoi.';
+    } finally { if (current()) ruleTemplateBusy.value = false; }
+}
 const nav = [{ key: 'cockpit', label: 'Cockpit', icon: 'grid-1x2' }, { key: 'accounts', label: 'Conti di trading', icon: 'wallet2' }, { key: 'ctrader', label: 'cTrader demo', icon: 'plug' }, { key: 'terminals', label: 'MT4 / MT5 demo', icon: 'pc-display' }, { key: 'rules', label: 'Impostazioni copia', icon: 'sliders' }, { key: 'activity', label: 'Registro operazioni', icon: 'activity' }, { key: 'reports', label: 'Report attività', icon: 'file-earmark-spreadsheet' }, { key: 'monitoring', label: 'Monitoraggio', icon: 'broadcast' }, { key: 'billing', label: 'Abbonamento', icon: 'credit-card' }, { key: 'security', label: 'Sicurezza account', icon: 'shield-lock' }, { key: 'audit', label: 'Audit configurazione', icon: 'shield-check' }, { key: 'billing-plans', label: 'Amministrazione piani', icon: 'gear' }];
 nav.push({ key: 'customers', label: 'Clienti', icon: 'people' });
 nav.splice(1, 0, { key: 'setup-guide', label: 'Guida iniziale', icon: 'list-check' });
@@ -387,6 +476,7 @@ let timer, pendingEvent, lastFocus;
 const drawer = ref(null);
 watch(panel, async (value, previous) => {
     if (previous === 'terminal-token' && value !== 'terminal-token') terminalToken.value = '';
+    if (previous === 'rule' && value !== 'rule') clearRuleTemplates();
     document.body.style.overflow = value ? 'hidden' : '';
     if (value) {
         lastFocus = document.activeElement;
@@ -412,6 +502,7 @@ watch(() => `${user.value?.id || ''}:${user.value?.is_admin ? 1 : 0}`, () => {
 watch(() => user.value?.id, (value, previous) => {
     if (value !== previous) {
         configurationSessionVersion++; configurationFormVersion++; configurationToggleConflicts.clear();
+        clearRuleTemplates();
         captureConfiguration(accountConfiguration, null); captureConfiguration(ruleConfiguration, null);
         setupSessionVersion++; setupRequestVersion++; setupGuide.value = null; setupLoading.value = false; setupError.value = ''; setupSource.value = 'paper';
         executions.value = []; nextExecutions.value = null;
@@ -1007,6 +1098,7 @@ async function logout() { await run(async () => { clearAccountSecrets(); alertsL
 function showPanel(type, item = null) {
     if (type === 'event' && user.value?.admin_copy_paused) return;
     configurationFormVersion++;
+    clearRuleTemplates();
     if (type === 'account') captureConfiguration(accountConfiguration, item);
     if (type === 'rule') captureConfiguration(ruleConfiguration, item);
     panel.value = type; editId.value = item?.id || null; error.value = ''; success.value = '';
@@ -1504,6 +1596,28 @@ onUnmounted(() => { clearAccountSecrets(); reset.token = ''; verificationLink.va
             <form v-if="panel === 'account'" :inert="accountConfiguration.reloading ? true : undefined" @submit.prevent="saveAccount"><div v-if="error" class="alert alert-danger" role="alert">{{ error }}</div><template v-if="!editId"><label class="field">Nome del conto<input v-model="account.name" class="form-control" placeholder="Es. Master principale" required maxlength="80"></label><label class="field">Piattaforma prevista<select v-model="account.platform" class="form-select"><option value="mt5">MetaTrader 5</option><option value="mt4">MetaTrader 4</option><option value="ctrader">cTrader (paper)</option><option value="paper">Paper generico</option></select></label><label class="field">Broker / server di riferimento<input v-model="account.broker" class="form-control" required maxlength="80" placeholder="Es. Demo Broker"></label><label class="field">Identificativo conto<input v-model="account.login" class="form-control" required maxlength="80" placeholder="Es. demo-001" autocomplete="off"></label></template><div class="settings-divider">{{ account.mode !== 'paper' ? 'LIMITI CONTO DEMO' : 'LIMITI PAPER' }}</div><label class="field">Massimo per ordine (lotti)<input v-model.number="account.maxOrder" class="form-control" type="number" min="0.01" max="100" step="0.01" required></label><label class="field">Esposizione massima aperta (lotti)<input v-model.number="account.maxExposure" class="form-control" type="number" :min="account.maxOrder" max="1000" step="0.01" required></label><label class="field">Massimo posizioni contemporanee<input v-model="account.maxOpenPositions" class="form-control" type="text" inputmode="numeric" maxlength="3" placeholder="Nessun limite aggiuntivo" autocomplete="off"></label><p v-if="positionLimitError" class="help-text text-warning" role="status">{{ positionLimitError }}</p><p class="help-text">Lascia vuoto per non aggiungere questo limite. Sul follower si contano posizioni rilevate, anche manuali, e aperture incerte in modo conservativo. Chiusure, riduzioni e SL/TP restano consentiti; abbassare il limite non chiude posizioni. Operazioni esterne successive allo snapshot possono superarlo.</p><p v-if="account.mode !== 'paper'" class="help-text">I limiti si applicano ai volumi copiati sul conto demo. I minimi e gli step sono verificati con le specifiche del broker.</p><p v-else class="help-text">Valuta EUR, step 0,01 lotti. I limiti sono sui volumi, non sulla perdita monetaria. Per collegare conti cTrader demo usa la sezione cTrader demo.</p><button class="btn btn-primary w-100" :disabled="busy || !!positionLimitError || configurationBlocked">Salva conto</button></form>
             <form v-if="panel === 'rule'" :inert="ruleConfiguration.reloading ? true : undefined" @submit.prevent="saveRule">
                 <div v-if="error" class="alert alert-danger" role="alert">{{ error }}</div>
+                <section aria-label="Modelli personali" class="mb-4">
+                    <div class="settings-divider">MODELLI PERSONALI</div>
+                    <p class="help-text">Riutilizza dimensionamento, simboli e filtri delle nuove aperture. I modelli non includono conti o corrispondenze dei broker.</p>
+                    <button type="button" class="btn btn-outline-secondary btn-sm" :aria-expanded="ruleTemplatesOpen" aria-controls="rule-templates-panel" @click="toggleRuleTemplates">{{ ruleTemplatesOpen ? 'Nascondi modelli' : 'Mostra modelli' }}</button>
+                    <div v-if="ruleTemplatesOpen" id="rule-templates-panel" class="mt-3">
+                        <div class="d-flex align-items-center justify-content-between gap-2 mb-3"><small class="text-secondary">{{ ruleTemplatesLoaded ? `${ruleTemplates.length} / 20 modelli` : 'Fino a 20 modelli personali' }}</small><button type="button" class="btn-link-inline" :disabled="busy || ruleTemplatesLoading || ruleTemplateBusy" @click="loadRuleTemplates">Aggiorna modelli</button></div>
+                        <p v-if="ruleTemplatesLoading" class="help-text" role="status">Caricamento dei modelli…</p>
+                        <p v-else-if="ruleTemplatesLoaded && !ruleTemplates.length" class="help-text">Non hai ancora modelli. Salva le impostazioni della bozza per riutilizzarle.</p>
+                        <div v-if="ruleTemplateError" class="alert alert-warning" role="alert">{{ ruleTemplateError }}</div>
+                        <p v-if="ruleTemplateNotice" class="help-text" role="status">{{ ruleTemplateNotice }}</p>
+                        <label class="field">Modello da usare<select v-model="ruleTemplateSelected" class="form-select" aria-label="Modello da usare" :disabled="busy || ruleTemplatesLoading || ruleTemplateBusy || !ruleTemplates.length"><option value="">Seleziona un modello</option><option v-for="item in ruleTemplates" :key="item.id" :value="String(item.id)">{{ item.name }}</option></select></label>
+                        <div v-if="selectedRuleTemplate" class="border rounded p-3 mb-3" aria-label="Riepilogo modello">
+                            <strong class="text-break">{{ selectedRuleTemplate.name }}</strong><p class="help-text mb-1">{{ sizingSummary(selectedRuleTemplate) }} · {{ selectedRuleTemplate.symbols.join(', ') }}</p><small v-for="(line, index) in openingPolicySummary(selectedRuleTemplate)" :key="index" class="d-block text-secondary">{{ line }}</small>
+                        </div>
+                        <p class="help-text">Applica alla bozza sostituisce dimensionamento, simboli e filtri. Premi Salva impostazioni per applicarli alla regola.</p>
+                        <button type="button" class="btn btn-outline-primary btn-sm mb-3" :disabled="busy || ruleTemplatesLoading || ruleTemplateBusy || !selectedRuleTemplate || configurationBlocked" @click="applyRuleTemplate">Applica alla bozza</button>
+                        <label class="field">Nome del modello<input v-model="ruleTemplateName" class="form-control" maxlength="80" autocomplete="off" placeholder="Es. EURUSD solo BUY" :disabled="busy || ruleTemplateBusy" @keydown.enter.prevent="saveRuleTemplate"></label>
+                        <p v-if="ruleTemplateDraftError" class="help-text text-warning" role="status">{{ ruleTemplateDraftError }}</p>
+                        <button type="button" class="btn btn-outline-secondary btn-sm" :disabled="busy || ruleTemplatesLoading || ruleTemplateBusy || !validRuleTemplateName || !portableRuleDraft" @click="saveRuleTemplate">Salva come modello</button>
+                        <div class="mt-3"><button type="button" class="btn btn-outline-secondary btn-sm" :disabled="busy || ruleTemplatesLoading || ruleTemplateBusy || !selectedRuleTemplate" @click="deleteRuleTemplate">Elimina modello</button><p class="help-text mt-2 mb-0">Eliminare un modello non modifica le regole o la bozza.</p></div>
+                    </div>
+                </section>
                 <template v-if="!editId"><label class="field">Conto master<select aria-label="Conto master" v-model="rule.master_account_id" class="form-select" required @change="rule.follower_account_id = ''"><option disabled value="">Seleziona il master</option><option v-for="a in masters" :key="a.id" :value="a.id">{{ ruleAccountLabel(a) }}</option></select></label><label class="field">Conto follower<select aria-label="Conto follower" v-model="rule.follower_account_id" class="form-select" required><option disabled value="">Seleziona il follower</option><option v-for="a in followers" :key="a.id" :value="a.id">{{ ruleAccountLabel(a) }}</option></select></label></template>
                 <div class="settings-divider">COPY SETTINGS</div>
                 <label class="field">Dimensionamento volume<select v-model="ruleSizing.mode" class="form-select" aria-label="Dimensionamento volume"><option value="multiplier">Moltiplicatore</option><option value="fixed">Lotto fisso</option></select></label>

@@ -139,6 +139,7 @@ class SystemCheckTest extends TestCase
             $this->assertSame('ok', $checks['database.connection']['status']);
             $this->assertSame('failed', $checks['database.schema']['status']);
             $this->assertContains('jobs', $checks['database.schema']['missing_tables']);
+            $this->assertContains('copy_rule_templates', $checks['database.schema']['missing_tables']);
             $this->assertSame('failed', $checks['database.migrations']['status']);
             $this->assertSame('failed', $checks['queue.copy']['status']);
             $this->assertFalse(Schema::hasTable('jobs'));

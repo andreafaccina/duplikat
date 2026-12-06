@@ -17,7 +17,7 @@ class SystemChecks
 
     private const array RequiredTables = [
         'users', 'password_reset_tokens', 'sessions', 'cache', 'cache_locks', 'jobs', 'job_batches', 'failed_jobs',
-        'trading_accounts', 'copy_rules', 'trade_events', 'copy_executions', 'paper_positions', 'audit_entries',
+        'trading_accounts', 'copy_rules', 'copy_rule_templates', 'trade_events', 'copy_executions', 'paper_positions', 'audit_entries',
         'terminal_links', 'terminal_snapshots', 'terminal_copies', 'terminal_commands',
         'ctrader_connections', 'ctrader_symbols', 'ctrader_copies', 'ctrader_commands',
         'billing_plans', 'billing_subscriptions', 'billing_checkouts', 'billing_invoices', 'billing_webhook_events',

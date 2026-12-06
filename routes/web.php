@@ -15,6 +15,7 @@ use App\Http\Controllers\OperationalAlertController;
 use App\Http\Controllers\PaperExecutionRecoveryController;
 use App\Http\Controllers\PasswordController;
 use App\Http\Controllers\ReportExportController;
+use App\Http\Controllers\RuleTemplateController;
 use App\Http\Controllers\SetupGuideController;
 use App\Http\Controllers\SymbolMappingController;
 use App\Http\Controllers\TerminalController;
@@ -82,6 +83,10 @@ Route::prefix('api/v1')->group(function () {
         Route::patch('/accounts/{id}', [TradingController::class, 'updateAccount'])->whereNumber('id');
         Route::post('/rules', [TradingController::class, 'createRule']);
         Route::patch('/rules/{id}', [TradingController::class, 'updateRule'])->whereNumber('id');
+        Route::get('/rule-templates', [RuleTemplateController::class, 'index'])->name('rule-templates.index');
+        Route::post('/rule-templates', [RuleTemplateController::class, 'store'])->middleware('throttle:rule-template-create')->name('rule-templates.store');
+        Route::delete('/rule-templates/{id}', [RuleTemplateController::class, 'destroy'])->whereNumber('id')
+            ->middleware('throttle:rule-template-control')->name('rule-templates.destroy');
         Route::put('/copy-pause', [TradingController::class, 'pause']);
         Route::post('/paper-events', [TradingController::class, 'event']);
         Route::get('/executions', [TradingController::class, 'executions']);
