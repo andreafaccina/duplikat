@@ -30,7 +30,7 @@ class ExecutionReports
     }
 
     /**
-     * @param  array{source: string, date_from: string, date_to: string, status: ?string}  $filters
+     * @param  array{source: string, date_from: string, date_to: string, status: ?string, account_id?: int, rule_id?: int, source_symbol?: string}  $filters
      * @return array<string, mixed>
      */
     public function page(int $userId, array $filters, ?Cursor $cursor): array
@@ -47,7 +47,7 @@ class ExecutionReports
     }
 
     /**
-     * @param  array{source: string, date_from: string, date_to: string, status: ?string}  $filters
+     * @param  array{source: string, date_from: string, date_to: string, status: ?string, account_id?: int, rule_id?: int, source_symbol?: string}  $filters
      * @return list<array<string, int|string|null>>
      */
     public function export(int $userId, array $filters): array
@@ -79,7 +79,7 @@ class ExecutionReports
     }
 
     /**
-     * @param  array{source: string, date_from: string, date_to: string, status: ?string}  $filters
+     * @param  array{source: string, date_from: string, date_to: string, status: ?string, account_id?: int, rule_id?: int, source_symbol?: string}  $filters
      * @return Generator<int, list<array<string, int|string|null>>>
      */
     public function chunks(int $userId, array $filters, int $watermark, int $size = 500): Generator
@@ -112,7 +112,7 @@ class ExecutionReports
         };
     }
 
-    /** @param array{source: string, date_from: string, date_to: string, status: ?string} $filters */
+    /** @param array{source: string, date_from: string, date_to: string, status: ?string, account_id?: int, rule_id?: int, source_symbol?: string} $filters */
     private function query(int $userId, array $filters): Builder
     {
         $source = $filters['source'];
@@ -148,6 +148,17 @@ class ExecutionReports
             ->orderByDesc('occurred_at')->orderByDesc('id');
         if ($filters['status'] !== null) {
             $query->where('ledger.status', $filters['status']);
+        }
+        if (isset($filters['account_id'])) {
+            $query->where(function (Builder $account) use ($filters): void {
+                $account->where('rule.master_account_id', $filters['account_id'])->orWhere('rule.follower_account_id', $filters['account_id']);
+            });
+        }
+        if (isset($filters['rule_id'])) {
+            $query->where('rule.id', $filters['rule_id']);
+        }
+        if (isset($filters['source_symbol'])) {
+            $query->where($source === 'paper' ? 'event.symbol' : 'copy.symbol', $filters['source_symbol']);
         }
 
         return $query;

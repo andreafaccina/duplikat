@@ -10,13 +10,15 @@ use App\Models\TerminalLink;
 use App\Models\User;
 use App\Services\Billing\Entitlements;
 use App\Trading\OpeningPolicy;
+use App\Trading\PositionLimit;
 use Brick\Math\BigDecimal;
 use Brick\Math\BigInteger;
 use Illuminate\Support\Str;
 
 class TerminalCoordinator
 {
-    public function __construct(private Entitlements $entitlements, private TerminalSymbolMapping $mapping, private OpeningPolicy $openingPolicy) {}
+    public function __construct(private Entitlements $entitlements, private TerminalSymbolMapping $mapping, private OpeningPolicy $openingPolicy,
+        private PositionLimit $positionLimit, private TerminalPositionLimit $positionCount) {}
 
     /** @var list<int> */
     private array $plannedCommands = [];
@@ -108,6 +110,7 @@ class TerminalCoordinator
                 }
                 $reason ??= $this->openingPolicy->rejection($rule, $source['side']);
                 $reason ??= $rule->hasValidVolumeSizing() ? null : 'invalid_sizing_configuration';
+                $reason ??= $this->positionLimit->rejection($follower->account, fn (int $maximum): int => $this->positionCount->occupied($follower, $copy->id, $maximum, $this->plannedCommands));
                 if ($reason) {
                     $this->ignore($copy, $reason);
 

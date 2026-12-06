@@ -12,6 +12,7 @@ use App\Models\TradingAccount;
 use App\Models\User;
 use App\Services\Billing\Entitlements;
 use App\Trading\OpeningPolicy;
+use App\Trading\PositionLimit;
 use Brick\Math\BigInteger;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
@@ -20,7 +21,8 @@ use Throwable;
 
 class DemoCopier
 {
-    public function __construct(private ConnectionLease $leases, private Entitlements $entitlements, private CTraderSymbolMapping $mapping, private OpeningPolicy $openingPolicy) {}
+    public function __construct(private ConnectionLease $leases, private Entitlements $entitlements, private CTraderSymbolMapping $mapping, private OpeningPolicy $openingPolicy,
+        private PositionLimit $positionLimit, private CTraderPositionLimit $positionCount) {}
 
     /** Authoritative snapshots, not replayed old execution events, drive the copier. */
     public function cycle(CTraderConnection $connection, DemoClientContract $client, string $token, string $leaseOwner): void
@@ -310,6 +312,9 @@ class DemoCopier
 
     private function riskRejection(TradingAccount $follower, CTraderCopy $copy, int $volume, array $positions): ?string
     {
+        if ($reason = $this->positionLimit->rejection($follower, fn (int $maximum): int => $this->positionCount->occupied($follower, $copy->id, $positions, $maximum))) {
+            return $reason;
+        }
         $symbol = CTraderSymbol::where('trading_account_id', $follower->id)->where('broker_symbol_id', $this->mapping->targetId($copy))->first();
         if (! $symbol || $symbol->lot_size < 1) {
             return 'symbol_unavailable';

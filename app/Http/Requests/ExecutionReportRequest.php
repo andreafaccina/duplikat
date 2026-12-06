@@ -2,6 +2,8 @@
 
 namespace App\Http\Requests;
 
+use App\Models\CopyRule;
+use App\Models\TradingAccount;
 use App\Services\ExecutionReports;
 use Carbon\CarbonImmutable;
 use DateTimeImmutable;
@@ -46,6 +48,9 @@ class ExecutionReportRequest extends FormRequest
             'date_from' => ['required', 'string', 'date_format:Y-m-d'],
             'date_to' => ['required', 'string', 'date_format:Y-m-d', 'before_or_equal:9999-12-30'],
             'status' => ['nullable', 'string', Rule::in(ExecutionReports::statuses($source))],
+            'account_id' => $this->identifierRules(),
+            'rule_id' => $this->identifierRules(),
+            'source_symbol' => ['nullable', 'string', 'max:40', 'regex:/^[A-Za-z0-9_.#-]{1,40}$/D'],
             'cursor' => $this->routeIs('execution-reports.export', 'report-exports.store') ? ['prohibited'] : ['sometimes', 'string', 'max:2048'],
             ...($this->routeIs('report-exports.store') ? ['idempotency_key' => ['required', 'uuid']] : []),
         ];
@@ -66,15 +71,40 @@ class ExecutionReportRequest extends FormRequest
                 if (! $validator->errors()->has('cursor') && $this->has('cursor') && $this->reportCursor() === null) {
                     $validator->errors()->add('cursor', 'Il cursore del report non è valido.');
                 }
+                if ($validator->errors()->isEmpty()) {
+                    foreach (['account_id' => TradingAccount::class, 'rule_id' => CopyRule::class] as $field => $model) {
+                        if ($this->input($field) !== null) {
+                            $model::where('user_id', $this->user()->id)->findOrFail((int) $this->input($field), ['id']);
+                        }
+                    }
+                }
             },
         ];
     }
 
-    /** @return array{source: string, date_from: string, date_to: string, status: ?string} */
+    /** @return array{source: string, date_from: string, date_to: string, status: ?string, account_id?: int, rule_id?: int, source_symbol?: string} */
     public function filters(): array
     {
-        return ['source' => $this->validated('source'), 'date_from' => $this->validated('date_from'),
+        $filters = ['source' => $this->validated('source'), 'date_from' => $this->validated('date_from'),
             'date_to' => $this->validated('date_to'), 'status' => $this->validated('status')];
+        foreach (['account_id', 'rule_id', 'source_symbol'] as $field) {
+            $value = $this->validated($field);
+            if ($value !== null) {
+                $filters[$field] = $field === 'source_symbol' ? $value : (int) $value;
+            }
+        }
+
+        return $filters;
+    }
+
+    /** @return list<mixed> */
+    private function identifierRules(): array
+    {
+        return ['bail', 'nullable', 'integer', 'min:1', 'max:'.PHP_INT_MAX, function (string $attribute, mixed $value, \Closure $fail): void {
+            if (is_bool($value) || is_float($value)) {
+                $fail('Il riferimento deve essere un intero positivo.');
+            }
+        }];
     }
 
     public function reportCursor(): ?Cursor

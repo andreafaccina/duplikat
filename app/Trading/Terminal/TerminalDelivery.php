@@ -8,15 +8,18 @@ use App\Models\TerminalLink;
 use App\Models\User;
 use App\Services\Billing\Entitlements;
 use App\Trading\OpeningPolicy;
+use App\Trading\PositionLimit;
 use Brick\Math\BigInteger;
 
 class TerminalDelivery
 {
-    public function __construct(private Entitlements $entitlements, private TerminalSymbolMapping $mapping, private OpeningPolicy $openingPolicy) {}
+    public function __construct(private Entitlements $entitlements, private TerminalSymbolMapping $mapping, private OpeningPolicy $openingPolicy,
+        private PositionLimit $positionLimit, private TerminalPositionLimit $positionCount) {}
 
     /** Caller holds the owner and link row locks; dispatch is committed before the command leaves Laravel. */
     public function claim(TerminalLink $link): ?string
     {
+        $link->unsetRelation('account')->unsetRelation('snapshot');
         $link->loadMissing(['snapshot', 'account']);
         if ($link->status !== 'online' || ! $link->lease_expires_at?->isFuture() || ! $link->last_seen_at?->gt(now()->subSeconds(15))
             || $link->account->mode !== 'terminal_demo' || ! $link->snapshot?->continuity_ok
@@ -36,6 +39,7 @@ class TerminalDelivery
             $reason = $owner->admin_copy_paused ? 'admin_copy_pause' : ($owner->copy_paused ? 'global_pause' : null);
             $reason ??= $this->openingPolicy->rejection($command->copy->rule, $command->copy->side);
             $reason ??= $command->copy->rule->hasValidVolumeSizing() ? null : 'invalid_sizing_configuration';
+            $reason ??= $this->positionLimit->rejection($link->account, fn (int $maximum): int => $this->positionCount->occupied($link, $command->terminal_copy_id, $maximum));
             if ($reason) {
                 $command->update(['status' => 'cancelled', 'finished_at' => now(), 'error_code' => $reason]);
                 $command->copy->update(['status' => 'ignored']);

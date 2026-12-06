@@ -1,5 +1,7 @@
 # Schema database
 
+`trading_accounts.max_open_positions` è un intero nullable: NULL disattiva il limite aggiuntivo; 1..200 limita l'ammissione delle nuove copie sul follower. Il controllo usa il valore grezzo per rifiutare configurazioni non valide prima di calcolare conteggi. Il rollback non elimina limiti ancora configurati. Non vengono aggiunte tabelle di prenotazione: si riusano posizioni, snapshot e comandi in volo dei tre motori.
+
 `report_exports` conserva proprietario, chiave richiesta/hash filtri, fonte/filtri immutabili, limite superiore ID, stato e generazione, token/lease del worker, disco/chiave file privati, righe/byte, errore pubblico e istanti di creazione/completamento/scadenza/pulizia. La chiave è unica per utente; indici separati supportano lista, ammissione delle richieste attive, scadenze, lease e pulizia rotante. La FK utente impedisce cancellazioni che perderebbero riferimenti ai file. Token, percorsi e metadati interni sono nascosti dal modello e assenti dal DTO. Il rollback non elimina un ledger popolato. I record e i riferimenti file restano dopo la pulizia per idempotenza e per ritentare la rimozione di un file scritto tardivamente.
 
 `copy_rules.fixed_volume_micros` è un intero nullable in micro-lotti follower (1 lotto = 1.000.000). NULL mantiene il moltiplicatore; 1..100.000.000 configura il lotto fisso. Non rappresenta denaro o rischio percentuale. Il rollback rifiuta la perdita di una configurazione fissa non nulla. Le posizioni mantengono i loro volumi iniziali per calcolare le chiusure successive.
@@ -35,7 +37,7 @@ erDiagram
 | Tabella | Campi essenziali | Vincoli / indici |
 |---|---|---|
 | users | name, email, password hash, email_verified_at, auth_version, secret/pending secret MFA cifrati, contatore TOTP, recovery hash e nonce/scadenza enrollment, copy_paused | email unique; campi MFA/versione nascosti e non mass-assignable |
-| trading_accounts | user_id, platform, broker, login, name, mode=paper, currency=EUR, status, min/step/limits micros | identità unique user/platform/broker/login; user/id |
+| trading_accounts | user_id, platform, broker, login, name, mode=paper, currency=EUR, status, min/step/limits micros, max_open_positions nullable | identità unique user/platform/broker/login; user/id; limite posizioni 1..200 |
 | copy_rules | user_id, master_account_id, follower_account_id, multiplier_bps, fixed_volume_micros nullable, symbols JSON, symbol_mappings/opening_policy JSON nullable, enabled | follower unique; user/master; mapping espliciti, filtri e dimensionamento nei tre motori |
 | trade_events | user_id, master_account_id, event_id UUID, payload_hash, position_ref, kind, symbol, side, volume_micros | user/event_id unique; master/position_ref/kind unique |
 | copy_executions | user_id, trade_event_id, copy_rule_id, status pending/simulated/rejected/failed, reason, volume_micros, processed_at | event/rule unique; user/id; user/status/created_at |

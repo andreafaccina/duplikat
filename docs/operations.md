@@ -40,6 +40,9 @@ Web, worker export e scheduler devono vedere gli stessi file. Un volume Docker l
 Lo scheduler esegue `report-exports:prune --limit=100` ogni ora con lock condivisi. Il comando ammette 1..1000 record per batch, invalida lavori scaduti o lease abbandonati e ritenta la rimozione dei percorsi terminali in ordine di ultima pulizia. Scadenza download a 24 ore dalla richiesta; eliminazione fisica best-effort, dipendente da scheduler, budget e disponibilità del disco. Ledger e chiavi non vengono cancellati. Monitorare errori e durata delle scansioni; non assumere che un batch ripulisca tutti gli utenti. I test usano filesystem privati temporanei, non file reali degli utenti. La configurazione Compose è stata validata senza avviare container.
 
 ## Worker e affidabilità
+
+Per il rilascio del limite posizioni applicare la migrazione max_open_positions e aggiornare web e tutti i worker dalla stessa versione prima di configurare limiti. I worker precedenti ignorerebbero il campo. NULL mantiene il comportamento precedente; il rollback rifiuta la perdita di limiti non nulli. Abbassare una soglia non chiude posizioni e non elimina comandi già inviati: valutare snapshot, intenti incerti e registro prima di intervenire. Il conteggio comprende posizioni manuali rilevate e può riservare slot aggiuntivi su identità dubbie; non modificare stati o ticket per liberare capacità artificialmente. Le copie escluse non vengono recuperate automaticamente al successivo liberarsi di uno slot.
+
 Usare `queue:work database --queue=copy --timeout=20 --tries=30`. La database queue usa sempre la stessa connessione del ledger e `after_commit=false`: il job è una riga nello stesso commit, non una chiamata esterna. Non spostare soltanto la queue su Redis: introdurre prima outbox/relay per non perdere eventi nel dual-write.
 
 Monitorare:

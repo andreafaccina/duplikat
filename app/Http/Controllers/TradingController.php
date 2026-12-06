@@ -61,7 +61,9 @@ class TradingController extends Controller
             'broker' => 'required|string|max:80', 'login' => 'required|string|max:80',
             'max_order_micros' => 'required|integer|min:10000|max:100000000',
             'max_exposure_micros' => 'required|integer|min:10000|max:1000000000|gte:max_order_micros',
+            ...$this->positionLimitRules(),
         ]);
+        $data['max_open_positions'] = isset($data['max_open_positions']) ? (int) $data['max_open_positions'] : null;
         $account = $this->mutate($r, function () use ($r, $data) {
             if (TradingAccount::where('user_id', $r->user()->id)->count() >= 100) {
                 $this->invalid('Limite MVP: 100 conti per utente.');
@@ -71,7 +73,7 @@ class TradingController extends Controller
             }
             $account = TradingAccount::create([...$data, 'user_id' => $r->user()->id]);
             $account->refresh();
-            $this->audit($r, 'account.created', ['account_id' => $account->id]);
+            $this->audit($r, 'account.created', ['account_id' => $account->id, 'max_open_positions' => $data['max_open_positions']]);
 
             return $account;
         });
@@ -85,7 +87,11 @@ class TradingController extends Controller
             'status' => ['sometimes', 'required', Rule::in(['active', 'paused'])],
             'max_order_micros' => 'sometimes|required|integer|min:10000|max:100000000',
             'max_exposure_micros' => 'sometimes|required|integer|min:10000|max:1000000000',
+            ...$this->positionLimitRules(),
         ]);
+        if (array_key_exists('max_open_positions', $data) && $data['max_open_positions'] !== null) {
+            $data['max_open_positions'] = (int) $data['max_open_positions'];
+        }
 
         return $this->mutate($r, function () use ($r, $id, $data) {
             $a = TradingAccount::where('user_id', $r->user()->id)->findOrFail($id);
@@ -241,6 +247,17 @@ class TradingController extends Controller
     private function invalid(string $message): never
     {
         throw ValidationException::withMessages(['configuration' => $message]);
+    }
+
+    /** @return array<string, mixed> */
+    private function positionLimitRules(): array
+    {
+        return ['max_open_positions' => ['bail', 'sometimes', 'nullable', 'integer', 'min:1', 'max:200',
+            function (string $attribute, mixed $value, \Closure $fail): void {
+                if (is_bool($value) || is_float($value)) {
+                    $fail('Il limite delle posizioni deve essere un numero intero da 1 a 200.');
+                }
+            }]];
     }
 
     /** @return array<string, mixed> */

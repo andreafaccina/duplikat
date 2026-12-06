@@ -12,10 +12,11 @@ Il cockpit riprende l'organizzazione funzionale di trade-copier.com: conti, mast
 - Conti paper con piattaforma prevista MT4, MT5, cTrader o generica.
 - Regole master/follower, moltiplicatore o lotto fisso, filtro simboli, limiti e sospensione.
 - Filtri BUY/SELL e fasce settimanali UTC delle nuove aperture, ricontrollati prima della consegna.
+- Limite opzionale di posizioni sul follower, con conteggio prudente di posizioni rilevate e aperture incerte.
 - Aperture e chiusure complete, fanout, queue transazionale, deduplicazione eventi, replay e tracciamento posizioni.
 - Ledger delle esecuzioni e audit delle configurazioni con isolamento per proprietario.
 - Gestione clienti per amministratori e recupero esplicito delle esecuzioni paper fallite, con audit e protezione dai vecchi job.
-- Report attività per paper, MT4/MT5 e cTrader, con filtri UTC, paginazione, CSV immediato ed export privato in background.
+- Report attività per paper, MT4/MT5 e cTrader, con filtri UTC/conto/regola/simbolo, paginazione, CSV immediato ed export privato in background.
 - Monitoraggio dei propri collegamenti, esiti incerti, attese prolungate, errori paper e tempi MT4/MT5 e cTrader misurati dal server.
 - Migrazioni, Docker Compose Linux, CI SQLite/MySQL e test backend/browser.
 
@@ -35,6 +36,12 @@ Il recupero riguarda esclusivamente il paper. Non reinvia operazioni MT4/MT5/cTr
 
 `php artisan system:check` verifica configurazione, connessione/schema/migrazioni database e compatibilità della coda transazionale. Mostra inoltre uno snapshot limitato delle code copy e notifications, con attese e reservation scadute. `--json` restituisce dati strutturati senza segreti; exit code 1 per errori, 0 per esito positivo o avvisi. Il comando non modifica configurazione, dati o code e non contatta broker, SMTP o provider di pagamento. Una coda vuota non dimostra che un worker sia attivo. Vedere il [runbook operativo](docs/operations.md).
 
+## Limite di posizioni sul follower
+
+Ogni conto può avere un limite opzionale da **1 a 200 posizioni contemporanee**. Il controllo riguarda le nuove copie sul follower: include le posizioni manuali rilevate, quelle già copiate e le aperture in volo non ancora dimostrate nello snapshot. Identità ambigue possono occupare conservativamente uno slot aggiuntivo. Senza limite configurato resta il comportamento precedente.
+
+Il conteggio viene ricontrollato prima della quota e della consegna. Abbassare il limite non liquida posizioni e non blocca chiusure, riduzioni o aggiornamenti SL/TP. Le operazioni manuali o esterne successive allo snapshot restano fuori dal controllo del copier: il limite regola l'ammissione delle copie sulla base dei dati disponibili, non impone un tetto globale al broker.
+
 ## Dimensionamento a lotto fisso
 
 Ogni regola può usare il **moltiplicatore del volume master** oppure un **lotto fisso follower**. Il lotto fisso è espresso in lotti, fino a sei decimali; il server usa micro-lotti interi e cTrader converte con la dimensione del lotto del simbolo follower. Lo step viene arrotondato per difetto; un risultato sotto il minimo broker viene rifiutato, senza aumentare il rischio arrotondando in alto. Limiti per ordine/esposizione, quota e filtri continuano ad applicarsi.
@@ -50,6 +57,8 @@ Le regole esistenti restano senza restrizioni. La valutazione usa l'orario serve
 Applicare la nuova migrazione `opening_policy` e aggiornare web e worker insieme prima di attivare i filtri. Il rollback non elimina configurazioni di filtro ancora presenti.
 
 ## Report delle attività
+
+È possibile filtrare anche per conto (presente come master oppure follower), regola e simbolo master esatto, inclusi alias come EURUSD.m. I filtri si combinano fra loro e valgono per elenco, pagine successive, CSV immediato ed export in background. I simboli si riferiscono alla copia storica, senza reinterpretarli dal mapping corrente; conto e regola devono appartenere al proprio utente.
 
 La pagina **Report attività** consulta una fonte per volta: paper, comandi MT4/MT5 oppure comandi cTrader. I filtri comprendono periodo UTC, fino a 31 giorni inclusivi, e stato. Il periodo iniziale va dall'inizio del mese UTC a oggi. I risultati sono ordinati dal più recente, con cursore da 50 righe; il CSV usa tutti i risultati dei filtri applicati, fino a 10.000 righe. Un report più ampio viene rifiutato prima del download: restringere il periodo o lo stato. Sono consentiti cinque tentativi di esportazione al minuto per utente.
 
@@ -249,7 +258,7 @@ Perimetro del motore:
 
 Con Docker Linux: impostare CTRADER_CONNECTION_ID in `.env`, poi `docker compose --profile ctrader up -d ctrader-worker`. La build Docker e i test MySQL vanno verificati in un ambiente Linux disponibile.
 
-**Stato del collaudo:** 792 test backend (5060 assert), 116 test browser e build frontend superati. Suite Go gateway/agent/integrazione superate negli incrementi precedenti; il codice Go non è cambiato. Handshake TLS/WebSocket con l'endpoint demo ufficiale già verificato senza autenticazione. L'utente deve ancora creare app e conti demo cTrader: non sono stati autenticati conti cTrader né inviati ordini a un broker. I test automatici verificano OAuth, cifratura, demo-only, isolamento utenti, lease, copia, alias, identità broker, cambi concorrenti delle specifiche, perdita di risposte, fill parziali, rischio, misure server, avvisi quota/rinnovi ed email obsolete, report/CSV, gestione clienti, sospensioni amministrative, recupero paper, filtri BUY/SELL/UTC e lotto fisso tramite risposte controllate. Gli export asincroni verificano idempotenza, limiti, scadenze, cancellazioni concorrenti, perdita della conferma dopo il commit e percorsi privati con link simbolici. La diagnostica è verificata con schema e code locali, inclusi errori redatti e assenza di scritture. La UI copre anche risposte ritardate dopo revoca del ruolo o della sessione. L'integrazione Go usa vere connessioni HTTP/SSE con Laravel simulato: il follower riceve il comando senza un ulteriore upload proprio, poi conferma la ricevuta una sola volta. Il prossimo passo esterno è il collaudo con due demo reali e confronto degli esiti anche da cTrader. I test database locali usano SQLite; il collaudo MySQL resta da eseguire. Il race detector Go non è stato eseguito su questo Windows privo di toolchain CGO/GCC; è previsto nel job CI Linux, la cui esecuzione remota non è verificata.
+**Stato del collaudo:** 859 test backend (5398 assert), 122 test browser e build frontend superati. Suite Go gateway/agent/integrazione superate negli incrementi precedenti; il codice Go non è cambiato. Handshake TLS/WebSocket con l'endpoint demo ufficiale già verificato senza autenticazione. L'utente deve ancora creare app e conti demo cTrader: non sono stati autenticati conti cTrader né inviati ordini a un broker. I test automatici verificano OAuth, cifratura, demo-only, isolamento utenti, lease, copia, alias, identità broker, cambi concorrenti delle specifiche, perdita di risposte, fill parziali, rischio, misure server, avvisi quota/rinnovi ed email obsolete, report/CSV, gestione clienti, sospensioni amministrative, recupero paper, filtri BUY/SELL/UTC, lotto fisso e limiti di posizioni contemporanee tramite risposte controllate. Sono verificati anche i filtri report conto/regola/simbolo nei cursori, CSV ed export asincroni, con replay legacy conservati. Gli export asincroni verificano idempotenza, limiti, scadenze, cancellazioni concorrenti, perdita della conferma dopo il commit e percorsi privati con link simbolici. La diagnostica è verificata con schema e code locali, inclusi errori redatti e assenza di scritture. La UI copre anche risposte ritardate dopo revoca del ruolo o della sessione. L'integrazione Go usa vere connessioni HTTP/SSE con Laravel simulato: il follower riceve il comando senza un ulteriore upload proprio, poi conferma la ricevuta una sola volta. Il prossimo passo esterno è il collaudo con due demo reali e confronto degli esiti anche da cTrader. I test database locali usano SQLite; il collaudo MySQL resta da eseguire. Il race detector Go non è stato eseguito su questo Windows privo di toolchain CGO/GCC; è previsto nel job CI Linux, la cui esecuzione remota non è verificata.
 
 ## Analisi e architettura
 

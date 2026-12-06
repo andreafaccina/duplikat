@@ -9,6 +9,7 @@ Questa lista descrive lo stato e le evoluzioni previste. Sono implementati il mo
 | Essenziale | Gestione ordini | SL/TP, modifiche, chiusure parziali, ordini pendenti, esecuzioni parziali, netting e hedging |
 | Implementato per MT4/MT5 e cTrader demo, da estendere | Mapping simboli | Alias espliciti EURUSD/GBPUSD, valute/specs verificate e identità congelata; restano altri strumenti, conversioni e collaudo broker |
 | Essenziale | Gestione rischio | Dimensionamento per equity/rischio, margine, esposizione, limiti monetari e controlli su prezzi ed eventi obsoleti |
+| Implementato nei tre motori, da collaudare sui broker | Posizioni contemporanee | Limite opzionale per follower, conteggio prudente di posizioni rilevate/manuali e aperture in volo; chiusure e protezioni consentite |
 | Implementato nei tre motori, da collaudare sui broker | Dimensionamento volumi | Moltiplicatore oppure lotto fisso follower, step e limiti conservati, chiusure sui volumi iniziali |
 | Implementato nei tre motori, da collaudare sui broker | Filtri nuove aperture | Direzioni BUY/SELL e fino a 28 fasce settimanali UTC per regola, ricontrollo prima della consegna; chiusure e protezioni sempre consentite |
 | Implementato, da collaudare la consegna email | Sicurezza utenti | Recupero password, verifica email, MFA TOTP e recovery code, revoca sessioni; segreti cifrati e notifiche su coda separata |
@@ -16,7 +17,7 @@ Questa lista descrive lo stato e le evoluzioni previste. Sono implementati il mo
 | Implementato, da collaudare nelle sandbox Stripe, PayPal e Axerve | Piani, pagamenti e abbonamenti | Free 1 master → 1 follower fino a 60 aperture/mese UTC; catalogo amministrativo, checkout e portale, webhook firmati, diritti e contatori atomici nei tre motori |
 | Diagnostica CLI implementata, collaudo operativo prima del lancio | Verifica operativa | system:check legge configurazione/schema/migrazioni e code limitate; restano test concorrenti su MySQL, failure injection, backup e ripristino, prove di carico |
 | Implementato, da estendere | Amministrazione clienti | Ricerca/dettaglio e pausa amministrativa con audit/versione; restano ruoli granulari e ulteriori strumenti di supporto |
-| Report ed export asincrono implementati, da estendere | Reporting e configurazioni avanzate | Filtri fonte/data/stato, CSV immediato e privato in background; direzioni/fasce UTC nelle regole; restano risultati economici dai fill broker, template, gruppi, ulteriori filtri e collaudo carico/storage condiviso |
+| Report ed export asincrono implementati, da estendere | Reporting e configurazioni avanzate | Filtri fonte/data/stato/conto/regola/simbolo, CSV immediato e privato in background; direzioni/fasce UTC nelle regole; restano risultati economici dai fill broker, template, gruppi e collaudo carico/storage condiviso |
 
 ## Piani e pagamenti: requisiti richiesti
 

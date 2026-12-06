@@ -37,7 +37,7 @@ class ReportExports
     }
 
     /**
-     * @param  array{source: string, date_from: string, date_to: string, status: ?string}  $filters
+     * @param  array{source: string, date_from: string, date_to: string, status: ?string, account_id?: int, rule_id?: int, source_symbol?: string}  $filters
      * @return array{export: array<string, mixed>, replayed: bool}
      */
     public function request(int $userId, array $filters, string $key): array

@@ -12,7 +12,7 @@ use App\Services\Billing\Entitlements;
 
 class PaperAdapter implements ExecutionAdapter
 {
-    public function __construct(private Entitlements $entitlements, private OpeningPolicy $openingPolicy) {}
+    public function __construct(private Entitlements $entitlements, private OpeningPolicy $openingPolicy, private PositionLimit $positionLimit) {}
 
     public function execute(CopyExecution $execution, TradeEvent $event, CopyRule $rule, TradingAccount $follower, User $owner): bool
     {
@@ -62,6 +62,10 @@ class PaperAdapter implements ExecutionAdapter
         }
         if ($positionQuery->exists()) {
             return $this->reject($execution, 'position_exists');
+        }
+        if ($reason = $this->positionLimit->rejection($follower, fn (int $maximum): int => PaperPosition::where('follower_account_id', $follower->id)
+            ->where('status', 'open')->limit($maximum)->get(['id'])->count())) {
+            return $this->reject($execution, $reason);
         }
         // Integer arithmetic only: 1 lot = 1,000,000 micro-lots; ratio in basis points.
         $volume = $rule->fixed_volume_micros ?? intdiv((int) $event->volume_micros * (int) $rule->multiplier_bps, 10000);
