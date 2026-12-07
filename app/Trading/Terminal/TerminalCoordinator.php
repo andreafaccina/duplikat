@@ -12,6 +12,7 @@ use App\Services\Billing\Entitlements;
 use App\Trading\OpeningPolicy;
 use App\Trading\PositionLimit;
 use App\Trading\SymbolExposureLimit;
+use App\Trading\VolumeSizer;
 use Brick\Math\BigDecimal;
 use Brick\Math\BigInteger;
 use Illuminate\Support\Str;
@@ -20,7 +21,7 @@ class TerminalCoordinator
 {
     public function __construct(private Entitlements $entitlements, private TerminalSymbolMapping $mapping, private OpeningPolicy $openingPolicy,
         private PositionLimit $positionLimit, private TerminalPositionLimit $positionCount, private SymbolExposureLimit $symbolExposureLimit,
-        private TerminalSymbolExposure $symbolExposure) {}
+        private TerminalSymbolExposure $symbolExposure, private VolumeSizer $volumeSizer) {}
 
     /** @var list<int> */
     private array $plannedCommands = [];
@@ -118,9 +119,8 @@ class TerminalCoordinator
 
                     continue;
                 }
-                $volume = $rule->fixed_volume_micros ?? BigInteger::of($source['volume_micros'])->multipliedBy($rule->multiplier_bps)->quotient(10000)->toInt();
-                $step = (int) $targetSpec['lot_step_micros'];
-                $volume = intdiv($volume, $step) * $step;
+                $volume = $this->volumeSizer->microLots((int) $source['volume_micros'], (int) $rule->multiplier_bps,
+                    $rule->fixed_volume_micros, (int) $targetSpec['lot_step_micros'])['rounded']->toInt();
                 if ($volume < $targetSpec['min_lot_micros'] || $volume > $targetSpec['max_lot_micros'] || $volume > $follower->account->max_order_micros) {
                     $this->ignore($copy, 'volume_limit');
 

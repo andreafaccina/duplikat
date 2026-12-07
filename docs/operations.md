@@ -17,6 +17,12 @@ Configurazione dietro TLS: APP_ENV=production, APP_DEBUG=false, APP_URL=https://
 
 Il Compose è una baseline di deployment singolo nodo, non una soluzione HA già collaudata. I segreti entrano via ambiente per la baseline; in produzione usare un secret manager. Nginx non termina TLS in questa configurazione. Permessi applicativi separati tra runtime e migrazioni sono un passo ulteriore prima del lancio.
 
+## Anteprima del dimensionamento
+
+Il nuovo endpoint non richiede migrazioni o worker dedicati. Distribuire web, bundle e worker dalla stessa versione del codice per mantenere l'aritmetica comune alle aperture. Il limite è di 30 richieste al minuto per utente; il calcolo legge dati locali e non effettua chiamate broker o prenotazioni. Snapshot/cataloghi assenti, obsoleti o incompatibili producono un esito unavailable, da distinguere dalla salute effettiva del collegamento.
+
+Verificare il collaudo operativo dei broker separatamente: l'anteprima non controlla margine, quotazioni, slippage, esposizione attuale o disponibilità della quota. La data delle specifiche descrive i dati letti e non è una validità garantita del calcolo. Le richieste restano protette da sessione e CSRF e le risposte non sono memorizzabili in cache.
+
 ## Limite di esposizione per simbolo
 
 Applicare la migrazione `add_max_symbol_exposure_to_trading_accounts` prima di distribuire la nuova versione a web e worker. Il campo è nullable e le configurazioni precedenti restano senza cap per simbolo. Il rollback rifiuta di eliminare un limite configurato; effettuare una correzione in avanti dopo l'utilizzo.

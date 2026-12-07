@@ -14,6 +14,7 @@ use App\Services\Billing\Entitlements;
 use App\Trading\OpeningPolicy;
 use App\Trading\PositionLimit;
 use App\Trading\SymbolExposureLimit;
+use App\Trading\VolumeSizer;
 use Brick\Math\BigInteger;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
@@ -23,7 +24,7 @@ use Throwable;
 class DemoCopier
 {
     public function __construct(private ConnectionLease $leases, private Entitlements $entitlements, private CTraderSymbolMapping $mapping, private OpeningPolicy $openingPolicy,
-        private PositionLimit $positionLimit, private CTraderPositionLimit $positionCount, private SymbolExposureLimit $symbolExposureLimit) {}
+        private PositionLimit $positionLimit, private CTraderPositionLimit $positionCount, private SymbolExposureLimit $symbolExposureLimit, private VolumeSizer $volumeSizer) {}
 
     /** Authoritative snapshots, not replayed old execution events, drive the copier. */
     public function cycle(CTraderConnection $connection, DemoClientContract $client, string $token, string $leaseOwner): void
@@ -299,11 +300,8 @@ class DemoCopier
             || $targetSymbol->min_volume < 1 || $targetSymbol->max_volume < $targetSymbol->min_volume) {
             return null;
         }
-        $volume = $rule->fixed_volume_micros === null
-            ? BigInteger::of($copy->master_initial_volume)->multipliedBy($rule->multiplier_bps)
-                ->multipliedBy($targetSymbol->lot_size)->quotient(BigInteger::of(10000)->multipliedBy($sourceSymbol->lot_size))
-            : BigInteger::of($rule->fixed_volume_micros)->multipliedBy($targetSymbol->lot_size)->quotient(1000000);
-        $volume = $volume->quotient($targetSymbol->step_volume)->multipliedBy($targetSymbol->step_volume);
+        $volume = $this->volumeSizer->cTrader((int) $copy->master_initial_volume, (int) $rule->multiplier_bps, $rule->fixed_volume_micros,
+            (int) $sourceSymbol->lot_size, (int) $targetSymbol->lot_size, (int) $targetSymbol->step_volume)['rounded'];
         if ($volume->isLessThan($targetSymbol->min_volume) || $volume->isGreaterThan($targetSymbol->max_volume)) {
             return null;
         }

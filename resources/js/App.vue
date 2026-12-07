@@ -266,6 +266,7 @@ async function loadRuleTemplates() {
 function applyRuleTemplate() {
     const item = selectedRuleTemplate.value;
     if (panel.value !== 'rule' || !validRuleTemplate(item) || busy.value || ruleTemplateBusy.value || ruleTemplatesLoading.value || configurationBlocked.value) return;
+    invalidateRulePreview(true);
     rule.multiplier = item.multiplier_bps / 10000; rule.symbols = [...item.symbols];
     Object.assign(ruleSizing, { mode: item.fixed_volume_micros === null ? 'multiplier' : 'fixed', fixedLots: item.fixed_volume_micros === null ? '0.10' : fixedLotsText(item.fixed_volume_micros) });
     populateOpeningDraft(item.opening_policy === null ? null : JSON.parse(JSON.stringify(item.opening_policy)), true);
@@ -416,6 +417,85 @@ const ruleMappingPairCompatible = row => {
     return master.digits === follower.digits && [master, follower].every(spec => /^\d+(\.\d+)?$/.test(String(spec.contract_size)) && /[1-9]/.test(String(spec.contract_size))) && comparableContract(master.contract_size) === comparableContract(follower.contract_size);
 };
 const ruleMappingValid = computed(() => !brokerMappingRule.value || (brokerMappingPair.value && !!ruleMappingOptions.value?.supported && !ruleMappingLoading.value && !ruleMappingError.value && (ruleMappingLocked.value || ruleMappingRows.value.every(ruleMappingPairCompatible))));
+function draftRuleMappings(includeLocked = false) {
+    if (!brokerMappingPair.value) return undefined;
+    if (ruleMappingLocked.value) return includeLocked && Object.keys(savedRuleMappings.value).length ? JSON.parse(JSON.stringify(savedRuleMappings.value)) : undefined;
+    const mappings = Object.fromEntries(Object.entries(savedRuleMappings.value).filter(([canonical]) => !rule.symbols.includes(canonical)));
+    for (const canonical of rule.symbols) {
+        const mapping = ruleMappingDraft[canonical];
+        if (mapping.master !== canonical || mapping.follower !== canonical) mappings[canonical] = { ...mapping };
+    }
+    return Object.keys(mappings).length || Object.keys(savedRuleMappings.value).length ? mappings : undefined;
+}
+const rulePreviewSymbol = ref(''), rulePreviewMasterLots = ref('0.10'), rulePreviewResult = ref(null), rulePreviewLoading = ref(false), rulePreviewError = ref(''), rulePreviewNotice = ref('');
+let rulePreviewRequestVersion = 0;
+const rulePreviewDetails = {
+    below_minimum_volume: 'Il volume arrotondato è inferiore al minimo dello strumento.',
+    above_maximum_volume: 'Il volume arrotondato supera il massimo dello strumento.',
+    max_order_exceeded: 'Il volume arrotondato supera il limite per ordine del follower.',
+    unsupported_pair: 'La coppia di conti non è supportata per questo calcolo.',
+    connection_unavailable: 'Il collegamento non dispone dei dati locali necessari al calcolo.',
+    specifications_unavailable: 'Le specifiche locali del simbolo non sono disponibili.',
+    specifications_stale: 'Le specifiche locali del simbolo richiedono un aggiornamento.',
+    mapping_mismatch: 'Le corrispondenze del simbolo richiedono una verifica.',
+    master_volume_not_representable: 'Il volume campione non è rappresentabile esattamente sul conto master.',
+    invalid_symbol_specifications: 'Le specifiche locali del simbolo non consentono il calcolo.',
+    sizing_unavailable: 'Il dimensionamento non può essere calcolato con i dati disponibili.',
+};
+const rulePreviewMasterMicros = computed(() => fixedVolumeMicros(rulePreviewMasterLots.value.trim()));
+const rulePreviewInputError = computed(() => {
+    if (!ruleMaster.value || !ruleFollower.value || Number(rule.master_account_id) === Number(rule.follower_account_id)) return 'Seleziona due conti distinti prima di calcolare.';
+    if (!symbols.includes(rulePreviewSymbol.value) || !rule.symbols.includes(rulePreviewSymbol.value)) return 'Scegli un simbolo presente nel filtro della regola.';
+    if (rulePreviewMasterMicros.value === null) return 'Inserisci un volume campione maggiore di zero, fino a 100 lotti e con al massimo 6 decimali.';
+    const multiplier = Number(rule.multiplier), bps = Math.round(multiplier * 10000);
+    if (!Number.isFinite(multiplier) || bps < 1 || bps > 100000 || Math.abs(multiplier * 10000 - bps) >= 0.0000001 || fixedSizingError.value) return 'Verifica il dimensionamento della bozza prima di calcolare.';
+    if (brokerMappingPair.value && !ruleMappingLocked.value && rule.symbols.some(canonical => !ruleMappingDraft[canonical]?.master || !ruleMappingDraft[canonical]?.follower)) return 'Scegli le corrispondenze dei simboli prima di calcolare.';
+    return '';
+});
+const previewAccountFingerprint = item => item ? Object.fromEntries(['mode', 'ctrader_connection_id', 'account_type', 'config_version', 'max_order_micros', 'min_lot_micros', 'lot_step_micros'].filter(key => Object.hasOwn(item, key)).map(key => [key, item[key]])) : null;
+const rulePreviewFingerprint = computed(() => JSON.stringify({ rule, sizing: ruleSizing, symbol: rulePreviewSymbol.value, sample: rulePreviewMasterLots.value, mappings: ruleMappingDraft, savedMappings: savedRuleMappings.value, locked: ruleMappingLocked.value,
+    master: previewAccountFingerprint(ruleMaster.value), follower: previewAccountFingerprint(ruleFollower.value) }));
+function invalidateRulePreview(changed = false) {
+    const hadPreview = !!rulePreviewResult.value || rulePreviewLoading.value || !!rulePreviewError.value || !!rulePreviewNotice.value;
+    rulePreviewRequestVersion++; rulePreviewResult.value = null; rulePreviewLoading.value = false; rulePreviewError.value = '';
+    rulePreviewNotice.value = changed && hadPreview ? 'La bozza è cambiata. Calcola di nuovo l’anteprima.' : '';
+}
+function clearRulePreview() { invalidateRulePreview(); rulePreviewSymbol.value = ''; rulePreviewMasterLots.value = '0.10'; }
+const previewDecimal = value => typeof value === 'string' && /^(?:0|[1-9][0-9]{0,30})(?:\.[0-9]{1,6})?$/.test(value);
+const previewInteger = value => typeof value === 'string' && /^(?:0|[1-9][0-9]{0,30})$/.test(value);
+const previewDate = value => typeof value === 'string' && value.length <= 64 && !Number.isNaN(Date.parse(value));
+const previewAmount = value => { const [whole, fraction = ''] = value.split('.'), significant = fraction.replace(/0+$/, ''); return `${whole}${significant ? ',' + significant : ''}`; };
+function validRulePreview(value, expectedSymbol) {
+    if (!value || typeof value !== 'object' || !previewDate(value.generated_at) || !['paper', 'terminals', 'ctrader', null].includes(value.source)
+        || !['calculated', 'unavailable'].includes(value.state) || (value.specifications_as_of !== null && !previewDate(value.specifications_as_of))
+        || value.symbol?.canonical !== expectedSymbol || !['master', 'follower'].every(side => typeof value.symbol[side] === 'string' && new RegExp(`^${expectedSymbol}[A-Za-z0-9_.#-]{0,34}$`).test(value.symbol[side]))) return false;
+    if (value.state === 'unavailable') return value.volume === null && ['unsupported_pair', 'connection_unavailable', 'specifications_unavailable', 'specifications_stale', 'mapping_mismatch', 'master_volume_not_representable', 'invalid_symbol_specifications', 'sizing_unavailable'].includes(value.detail_code);
+    const volume = value.volume, native = volume?.native;
+    const positiveLot = key => /[1-9]/.test(volume[key]) || (value.source === 'ctrader' && native?.unit === 'ctrader_cents' && volume.lots_truncated === true && previewInteger(native[key]) && /[1-9]/.test(native[key]));
+    return value.source !== null && [null, 'below_minimum_volume', 'above_maximum_volume', 'max_order_exceeded'].includes(value.detail_code)
+        && volume?.unit === 'lots' && typeof volume.lots_truncated === 'boolean' && ['requested', 'rounded', 'minimum', 'step', 'account_order_limit'].every(key => previewDecimal(volume[key]))
+        && ['minimum', 'step'].every(positiveLot) && /[1-9]/.test(volume.account_order_limit) && (volume.maximum === null || (previewDecimal(volume.maximum) && positiveLot('maximum')))
+        && native?.unit === (value.source === 'ctrader' ? 'ctrader_cents' : 'micro_lots') && ['source', 'requested', 'rounded', 'minimum', 'step'].every(key => previewInteger(native[key]))
+        && ['source', 'minimum', 'step'].every(key => /[1-9]/.test(native[key])) && (native.maximum === null || (previewInteger(native.maximum) && /[1-9]/.test(native.maximum)));
+}
+async function calculateRulePreview() {
+    if (panel.value !== 'rule' || !user.value || busy.value || ruleConfiguration.reloading || rulePreviewLoading.value || rulePreviewInputError.value) return;
+    const context = configurationContext('rule', editId.value), version = ++rulePreviewRequestVersion, fingerprint = rulePreviewFingerprint.value;
+    const current = () => context.formCurrent() && version === rulePreviewRequestVersion && fingerprint === rulePreviewFingerprint.value;
+    const mappings = draftRuleMappings(true), payload = { master_account_id: Number(rule.master_account_id), follower_account_id: Number(rule.follower_account_id), symbol: rulePreviewSymbol.value, master_volume_micros: rulePreviewMasterMicros.value,
+        multiplier_bps: Math.round(rule.multiplier * 10000), fixed_volume_micros: ruleSizing.mode === 'fixed' ? fixedVolumeMicros(ruleSizing.fixedLots) : null, ...(mappings === undefined ? {} : { symbol_mappings: mappings }) };
+    rulePreviewLoading.value = true; rulePreviewResult.value = null; rulePreviewError.value = ''; rulePreviewNotice.value = '';
+    try {
+        const result = await api('/rule-volume-preview', 'POST', payload);
+        if (!current()) return;
+        if (!validRulePreview(result, payload.symbol)) throw new Error('invalid volume preview');
+        rulePreviewResult.value = result;
+    } catch (failure) {
+        if (!context.ownerCurrent()) return;
+        if (failure.status === 401) user.value = null;
+        else if (current()) rulePreviewError.value = failure.status === 422 ? 'Anteprima non disponibile. Controlla il volume, la coppia e le corrispondenze dei simboli.' : 'Impossibile calcolare l’anteprima. La bozza è conservata; puoi riprovare o continuare con la regola.';
+    } finally { if (current()) rulePreviewLoading.value = false; }
+}
 const ruleMappingSummary = copyRule => Object.entries(copyRule.symbol_mappings || {}).filter(([canonical, mapping]) => copyRule.symbols.includes(canonical) && (mapping.master !== canonical || mapping.follower !== canonical)).map(([canonical, mapping]) => `${canonical}: ${mapping.master} → ${mapping.follower}`);
 const followers = computed(() => data.value.accounts.filter(a => {
     if (!ruleMaster.value || a.id === Number(rule.master_account_id) || data.value.rules.some(r => r.follower_account_id === a.id || r.master_account_id === a.id)) return false;
@@ -513,6 +593,7 @@ const drawer = ref(null);
 watch(panel, async (value, previous) => {
     if (previous === 'terminal-token' && value !== 'terminal-token') terminalToken.value = '';
     if (previous === 'rule' && value !== 'rule') clearRuleTemplates();
+    if (previous === 'rule' && value !== 'rule') clearRulePreview();
     document.body.style.overflow = value ? 'hidden' : '';
     if (value) {
         lastFocus = document.activeElement;
@@ -539,6 +620,7 @@ watch(() => user.value?.id, (value, previous) => {
     if (value !== previous) {
         configurationSessionVersion++; configurationFormVersion++; configurationToggleConflicts.clear();
         clearRuleTemplates();
+        clearRulePreview();
         captureConfiguration(accountConfiguration, null); captureConfiguration(ruleConfiguration, null);
         setupSessionVersion++; setupRequestVersion++; setupGuide.value = null; setupLoading.value = false; setupError.value = ''; setupSource.value = 'paper';
         executions.value = []; nextExecutions.value = null;
@@ -559,6 +641,8 @@ watch(recoveryLogin, () => { challenge.code = ''; challenge.recovery_code = ''; 
 watch(useFactorRecovery, () => { factorCode.value = ''; factorRecovery.value = ''; });
 watch(passwordUsesRecovery, () => { securityPassword.code = ''; securityPassword.recovery_code = ''; });
 watch(() => [panel.value, rule.master_account_id, rule.follower_account_id, user.value?.id, editId.value], () => { void loadRuleMappingOptions(); });
+watch(rulePreviewFingerprint, () => { invalidateRulePreview(true); }, { flush: 'sync' });
+watch(() => [...rule.symbols], () => { if (!rule.symbols.includes(rulePreviewSymbol.value)) rulePreviewSymbol.value = rule.symbols.find(symbol => symbols.includes(symbol)) || ''; }, { flush: 'sync' });
 async function loadRuleMappingOptions() {
     const version = ++ruleMappingRequestVersion;
     ruleMappingOptions.value = null; ruleMappingLoading.value = false; ruleMappingError.value = '';
@@ -1147,11 +1231,12 @@ function showPanel(type, item = null) {
     if (type === 'event' && user.value?.admin_copy_paused) return;
     configurationFormVersion++;
     clearRuleTemplates();
+    clearRulePreview();
     if (type === 'account') captureConfiguration(accountConfiguration, item);
     if (type === 'rule') captureConfiguration(ruleConfiguration, item);
     panel.value = type; editId.value = item?.id || null; error.value = ''; success.value = '';
     if (type === 'account') { savedPositionLimit.value = item?.max_open_positions ?? null; savedSymbolExposureLimit.value = item?.max_symbol_exposure_micros ?? null; Object.assign(account, { name: item?.name || '', platform: item?.platform || 'mt5', broker: item?.broker || '', login: item?.login || '', mode: item?.mode || 'paper', maxOrder: (item?.max_order_micros ?? 1000000) / 1000000, maxExposure: (item?.max_exposure_micros ?? 5000000) / 1000000, maxOpenPositions: savedPositionLimit.value == null ? '' : String(savedPositionLimit.value), maxSymbolExposure: savedSymbolExposureLimit.value === null ? '' : volumeLimitText(savedSymbolExposureLimit.value) || String(savedSymbolExposureLimit.value) }); }
-    if (type === 'rule') { savedRuleMappings.value = JSON.parse(JSON.stringify(item?.symbol_mappings || {})); loadOpeningDraft(item?.opening_policy); savedFixedVolume.value = item?.fixed_volume_micros ?? null; Object.assign(ruleSizing, { mode: savedFixedVolume.value === null ? 'multiplier' : 'fixed', fixedLots: savedFixedVolume.value === null ? '0.10' : fixedLotsText(savedFixedVolume.value) }); Object.assign(rule, { master_account_id: item?.master_account_id || '', follower_account_id: item?.follower_account_id || '', multiplier: (item?.multiplier_bps ?? 10000) / 10000, symbols: [...(item?.symbols || symbols)] }); }
+    if (type === 'rule') { savedRuleMappings.value = JSON.parse(JSON.stringify(item?.symbol_mappings || {})); loadOpeningDraft(item?.opening_policy); savedFixedVolume.value = item?.fixed_volume_micros ?? null; Object.assign(ruleSizing, { mode: savedFixedVolume.value === null ? 'multiplier' : 'fixed', fixedLots: savedFixedVolume.value === null ? '0.10' : fixedLotsText(savedFixedVolume.value) }); Object.assign(rule, { master_account_id: item?.master_account_id || '', follower_account_id: item?.follower_account_id || '', multiplier: (item?.multiplier_bps ?? 10000) / 10000, symbols: [...(item?.symbols || symbols)] }); rulePreviewSymbol.value = rule.symbols.find(symbol => symbols.includes(symbol)) || ''; }
     if (type === 'event') Object.assign(event, { master_account_id: paperMasters.value[0]?.id || '', position_ref: `paper-${Date.now()}`, symbol: 'EURUSD', side: 'buy', lots: 0.1 });
     if (type === 'terminal') Object.assign(terminal, { name: '', platform: 'mt5', login: '', server: '', maxOrder: 1, maxExposure: 5 });
     if (type === 'billing-plan') Object.assign(billingPlan, { code: item?.code || '', name: item?.name || '', currency: item?.currency || 'eur', monthlyPrice: item ? (item.monthly_price_cents / 100).toFixed(2) : '', maxPairs: item?.max_copy_pairs || 1, monthlyTrades: item?.monthly_trade_limit ?? 60, unlimited: !!item && item.monthly_trade_limit == null, active: item?.active ?? false, stripePrice: item?.stripe_price_id || '', paypalPlan: item?.paypal_plan_id || '', bancasellaEnabled: item?.bancasella_enabled ?? false });
@@ -1188,14 +1273,8 @@ async function saveRule() {
         const fixed = ruleSizing.mode === 'fixed' ? fixedVolumeMicros(ruleSizing.fixedLots) : null;
         if ((!editId.value && fixed !== null) || (editId.value && fixed !== savedFixedVolume.value)) config.fixed_volume_micros = fixed;
         if (!editId.value || forcedOpeningPolicyReset.value || JSON.stringify(openingPolicyValue.value) !== JSON.stringify(savedOpeningPolicy.value)) config.opening_policy = openingPolicyValue.value;
-        if (brokerMappingPair.value && !ruleMappingLocked.value) {
-            const mappings = Object.fromEntries(Object.entries(savedRuleMappings.value).filter(([canonical]) => !rule.symbols.includes(canonical)));
-            for (const canonical of rule.symbols) {
-                const mapping = ruleMappingDraft[canonical];
-                if (mapping.master !== canonical || mapping.follower !== canonical) mappings[canonical] = { ...mapping };
-            }
-            if (Object.keys(mappings).length || Object.keys(savedRuleMappings.value).length) config.symbol_mappings = mappings;
-        }
+        const mappings = draftRuleMappings();
+        if (mappings !== undefined) config.symbol_mappings = mappings;
         try {
             await api(id ? `/rules/${id}` : '/rules', id ? 'PATCH' : 'POST', id ? { ...config, ...configurationExpected(version) } : { ...config, master_account_id: Number(rule.master_account_id), follower_account_id: Number(rule.follower_account_id) });
             if (!context.formCurrent()) return false;
@@ -1737,6 +1816,30 @@ onUnmounted(() => { clearAccountSecrets(); reset.token = ''; verificationLink.va
                         </fieldset>
                         <p class="help-text">{{ terminalRule ? 'Gli alias richiedono Expert Advisor aggiornati e nomi configurati in DuplikatSymbols.' : 'Per aggiornare nomi e specifiche, ferma il worker e sincronizza i conti dalla pagina cTrader demo.' }} Le chiusure e gli SL/TP continuano a usare il simbolo assegnato alla copia aperta.</p>
                     </template>
+                </section>
+                <section class="my-4" aria-label="Anteprima dimensionamento">
+                    <div class="settings-divider">ANTEPRIMA DIMENSIONAMENTO</div>
+                    <p class="help-text">Esempio calcolato con le specifiche locali disponibili. Non considera margine, esposizione, quota o possibilità di esecuzione. Non invia ordini e non salva la regola.</p>
+                    <label class="field">Simbolo dell’anteprima<select v-model="rulePreviewSymbol" class="form-select" aria-label="Simbolo dell’anteprima"><option v-if="!rule.symbols.length" value="">Nessun simbolo selezionato</option><option v-for="symbol in rule.symbols.filter(item => symbols.includes(item))" :key="symbol" :value="symbol">{{ symbol }}</option></select></label>
+                    <label class="field">Volume campione master (lotti)<input v-model="rulePreviewMasterLots" class="form-control" inputmode="decimal" autocomplete="off" placeholder="0.10" @keydown.enter.prevent="calculateRulePreview"></label>
+                    <p v-if="rulePreviewInputError" class="help-text" role="status">{{ rulePreviewInputError }}</p>
+                    <button type="button" class="btn btn-outline-secondary" :disabled="busy || ruleConfiguration.reloading || rulePreviewLoading || !!rulePreviewInputError" @click="calculateRulePreview">{{ rulePreviewLoading ? 'Calcolo in corso…' : 'Calcola anteprima' }}</button>
+                    <p v-if="rulePreviewNotice" class="help-text mt-2" role="status">{{ rulePreviewNotice }}</p>
+                    <div v-if="rulePreviewError" class="alert alert-warning mt-3" role="alert">{{ rulePreviewError }}</div>
+                    <section v-if="rulePreviewResult" class="border rounded p-3 mt-3" aria-label="Risultato anteprima">
+                        <h3 class="fs-6">{{ rulePreviewResult.state === 'calculated' ? 'Volume calcolato' : 'Anteprima non disponibile' }}</h3>
+                        <p class="help-text text-break">{{ rulePreviewResult.symbol.master }} → {{ rulePreviewResult.symbol.follower }}</p>
+                        <p v-if="rulePreviewResult.detail_code" class="help-text" role="status">{{ rulePreviewDetails[rulePreviewResult.detail_code] }}</p>
+                        <template v-if="rulePreviewResult.volume">
+                            <dl class="row small mb-2"><dt class="col-7">Volume prima dello step</dt><dd class="col-5 text-break">{{ previewAmount(rulePreviewResult.volume.requested) }} lotti</dd><dt class="col-7">Volume dopo lo step</dt><dd class="col-5 text-break">{{ previewAmount(rulePreviewResult.volume.rounded) }} lotti</dd><dt class="col-7">Minimo strumento</dt><dd class="col-5 text-break">{{ previewAmount(rulePreviewResult.volume.minimum) }} lotti</dd><dt class="col-7">Step strumento</dt><dd class="col-5 text-break">{{ previewAmount(rulePreviewResult.volume.step) }} lotti</dd><dt class="col-7">Massimo strumento</dt><dd class="col-5 text-break">{{ rulePreviewResult.volume.maximum === null ? 'Non disponibile' : previewAmount(rulePreviewResult.volume.maximum) + ' lotti' }}</dd><dt class="col-7">Limite per ordine del follower</dt><dd class="col-5 text-break">{{ previewAmount(rulePreviewResult.volume.account_order_limit) }} lotti</dd></dl>
+                            <p v-if="rulePreviewResult.volume.lots_truncated" class="help-text">I lotti sono mostrati per difetto a 6 decimali. Le quantità native conservano il valore completo del calcolo.</p>
+                            <div v-if="rulePreviewResult.volume.native.unit === 'ctrader_cents'" aria-label="Quantità native cTrader">
+                                <h4 class="fs-6">Quantità cTrader, in centesimi di unità</h4>
+                                <dl class="row small mb-2"><dt class="col-7">Campione master</dt><dd class="col-5 text-break">{{ rulePreviewResult.volume.native.source }}</dd><dt class="col-7">Prima dello step</dt><dd class="col-5 text-break">{{ rulePreviewResult.volume.native.requested }}</dd><dt class="col-7">Dopo lo step</dt><dd class="col-5 text-break">{{ rulePreviewResult.volume.native.rounded }}</dd><dt class="col-7">Minimo</dt><dd class="col-5 text-break">{{ rulePreviewResult.volume.native.minimum }}</dd><dt class="col-7">Step</dt><dd class="col-5 text-break">{{ rulePreviewResult.volume.native.step }}</dd><dt class="col-7">Massimo</dt><dd class="col-5 text-break">{{ rulePreviewResult.volume.native.maximum === null ? 'Non disponibile' : rulePreviewResult.volume.native.maximum }}</dd></dl>
+                            </div>
+                        </template>
+                        <small class="d-block text-secondary">Calcolata il {{ time(rulePreviewResult.generated_at) }}.</small><small class="d-block text-secondary">{{ rulePreviewResult.specifications_as_of === null ? 'Data delle specifiche non disponibile.' : 'Specifiche del ' + time(rulePreviewResult.specifications_as_of) + '.' }}</small>
+                    </section>
                 </section>
                 <p class="help-text mt-3">{{ terminalRule ? 'Copia tra terminali demo MT4 e MT5 verificati. Entrambi gli Expert Advisor devono essere attivi; non è possibile mescolare terminali, cTrader e paper.' : demoRule ? 'Copia demo tra conti della stessa autorizzazione. Servono simboli supportati su entrambi i conti; le operazioni vengono inviate al broker demo dal worker.' : 'Almeno un simbolo. Le modifiche vengono controllate quando il worker elabora l’apertura paper.' }}</p><p v-if="rule.master_account_id && !editId && !followers.length" class="help-text text-warning">Nessun follower compatibile disponibile. Occorrono due conti dello stesso ambiente; paper e demo non possono essere collegati tra loro.</p><button class="btn btn-primary w-100" :disabled="busy || !rule.symbols.length || !ruleMappingValid || !!openingPolicyError || !!fixedSizingError || configurationBlocked">Salva impostazioni</button>
             </form>

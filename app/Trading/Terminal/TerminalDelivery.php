@@ -10,13 +10,13 @@ use App\Services\Billing\Entitlements;
 use App\Trading\OpeningPolicy;
 use App\Trading\PositionLimit;
 use App\Trading\SymbolExposureLimit;
-use Brick\Math\BigInteger;
+use App\Trading\VolumeSizer;
 
 class TerminalDelivery
 {
     public function __construct(private Entitlements $entitlements, private TerminalSymbolMapping $mapping, private OpeningPolicy $openingPolicy,
         private PositionLimit $positionLimit, private TerminalPositionLimit $positionCount, private SymbolExposureLimit $symbolExposureLimit,
-        private TerminalSymbolExposure $symbolExposure) {}
+        private TerminalSymbolExposure $symbolExposure, private VolumeSizer $volumeSizer) {}
 
     /** Caller holds the owner and link row locks; dispatch is committed before the command leaves Laravel. */
     public function claim(TerminalLink $link): ?string
@@ -101,8 +101,8 @@ class TerminalDelivery
                 return 'configuration_changed';
             }
         }
-        $volume = $rule->fixed_volume_micros ?? BigInteger::of($copy->source_initial_volume_micros)->multipliedBy($rule->multiplier_bps)->quotient(10000)->toInt();
-        $volume = intdiv($volume, $targetSpec['lot_step_micros']) * $targetSpec['lot_step_micros'];
+        $volume = $this->volumeSizer->microLots((int) $copy->source_initial_volume_micros, (int) $rule->multiplier_bps,
+            $rule->fixed_volume_micros, (int) $targetSpec['lot_step_micros'])['rounded']->toInt();
         if ($volume !== $command->requested_volume_micros) {
             return 'configuration_changed';
         }

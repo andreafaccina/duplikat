@@ -35,6 +35,7 @@ class AppServiceProvider extends ServiceProvider
         RateLimiter::for('report-export-control', fn (Request $r) => Limit::perMinute(10)->by((string) $r->user()->id));
         RateLimiter::for('rule-template-create', fn (Request $r) => Limit::perHour(30)->by((string) $r->user()->id));
         RateLimiter::for('rule-template-control', fn (Request $r) => Limit::perMinute(30)->by((string) $r->user()->id));
+        RateLimiter::for('rule-volume-preview', fn (Request $r) => Limit::perMinute(30)->by((string) $r->user()->id));
         RateLimiter::for('paper-recovery', fn (Request $r) => Limit::perMinute(5)->by((string) $r->user()->id));
         RateLimiter::for('admin-support', fn (Request $r) => Limit::perMinute(10)->by((string) $r->user()->id));
         RateLimiter::for('billing-webhooks', fn (Request $r) => Limit::perMinute(6000)->by($r->ip()));
