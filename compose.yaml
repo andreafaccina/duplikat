@@ -1,73 +1,325 @@
 name: duplikat
+x-environment: &environment
+  APP_ENV: production
+  APP_DEBUG: "false"
+  APP_URL: https://${APP_DOMAIN:?Set APP_DOMAIN}
+  APP_KEY_FILE: /run/secrets/app_key
+  APP_TRUSTED_PROXIES: ${DUPLIKAT_PROXY_IP:-172.30.0.2}
+  DB_CONNECTION: mysql
+  DB_HOST: mysql
+  DB_PORT: 3306
+  DB_DATABASE: duplikat
+  DB_USERNAME: duplikat_runtime
+  DB_PASSWORD_FILE: /run/secrets/db_runtime_password
+  SESSION_DRIVER: database
+  SESSION_SECURE_COOKIE: "true"
+  CACHE_STORE: database
+  QUEUE_CONNECTION: database
+  LOG_CHANNEL: stderr
+  LOG_LEVEL: warning
+  OPERATIONS_TOKEN_FILE: /run/secrets/operations_token
+  TERMINAL_GATEWAY_WAKE_URL: https://${APP_DOMAIN:?Set APP_DOMAIN}/internal/wake
+  TERMINAL_GATEWAY_WAKE_TOKEN_FILE: /run/secrets/gateway_wake_token
+x-runtime-secrets: &runtime-secrets
+  - app_key
+  - db_runtime_password
+  - operations_token
+  - gateway_wake_token
+  - ctrader_client_secret
+  - stripe_secret
+  - stripe_webhook_secret
+  - paypal_secret
+  - axerve_api_key
+  - mail_password
 x-app: &app
-  image: duplikat-app:local
+  image: duplikat-app:${DUPLIKAT_RELEASE:-local}
   build:
     context: .
     target: app
-  env_file: .env
-  environment:
-    APP_ENV: production
-    APP_DEBUG: "false"
-    DB_CONNECTION: mysql
-    DB_HOST: mysql
-    DB_PORT: 3306
-    DB_DATABASE: duplikat
-    DB_USERNAME: duplikat
-    DB_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD in .env}
-    SESSION_DRIVER: database
-    CACHE_STORE: database
-    LOG_CHANNEL: stderr
+  env_file: ${DUPLIKAT_ENV_FILE:-.env.production}
+  environment: *environment
+  secrets: *runtime-secrets
   depends_on:
     mysql:
       condition: service_healthy
   restart: unless-stopped
+  init: true
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  networks: [frontend, database]
   volumes: ["reportexports:/var/www/html/storage/app/report-exports"]
+  tmpfs:
+    - /tmp:rw,noexec,nosuid,size=64m
+    - /var/www/html/bootstrap/cache:rw,noexec,nosuid,size=16m,uid=82,gid=82,mode=0700
+    - /var/www/html/storage/framework:rw,noexec,nosuid,size=64m,uid=82,gid=82,mode=0700
+    - /var/www/html/storage/logs:rw,noexec,nosuid,size=16m,uid=82,gid=82,mode=0700
+  logging:
+    driver: json-file
+    options: {max-size: "10m", max-file: "3"}
 services:
   app:
     <<: *app
+    healthcheck:
+      test: ["CMD", "duplikat-healthcheck"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 30s
   worker:
     <<: *app
-    command: ["php", "artisan", "queue:work", "database", "--queue=copy", "--sleep=1", "--timeout=20", "--tries=30", "--max-time=3600"]
+    command: ["php", "artisan", "runtime:queue-work", "copy", "--sleep=1", "--timeout=20", "--tries=30", "--max-time=3600"]
     stop_grace_period: 30s
+    healthcheck:
+      test: ["CMD", "php", "artisan", "runtime:health", "queue_worker", "--queue=copy", "--quiet"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 45s
   notification-worker:
     <<: *app
-    command: ["php", "artisan", "queue:work", "database", "--queue=notifications", "--sleep=1", "--timeout=20", "--tries=5", "--max-time=3600"]
+    command: ["php", "artisan", "runtime:queue-work", "notifications", "--sleep=1", "--timeout=20", "--tries=5", "--max-time=3600"]
     stop_grace_period: 30s
+    healthcheck:
+      test: ["CMD", "php", "artisan", "runtime:health", "queue_worker", "--queue=notifications", "--quiet"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 45s
   export-worker:
     <<: *app
-    command: ["php", "artisan", "queue:work", "database", "--queue=exports", "--sleep=1", "--timeout=60", "--tries=1", "--max-time=3600"]
+    command: ["php", "artisan", "runtime:queue-work", "exports", "--sleep=1", "--timeout=60", "--tries=1", "--max-time=3600"]
     stop_grace_period: 70s
+    healthcheck:
+      test: ["CMD", "php", "artisan", "runtime:health", "queue_worker", "--queue=exports", "--quiet"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 75s
   scheduler:
     <<: *app
     command: ["php", "artisan", "schedule:work"]
     stop_grace_period: 60s
+    healthcheck:
+      test: ["CMD", "php", "artisan", "runtime:health", "scheduler", "--quiet"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 90s
   ctrader-worker:
     <<: *app
-    profiles: ["ctrader"]
-    command: ["php", "artisan", "ctrader:work", "${CTRADER_CONNECTION_ID:-0}", "--sleep=2"]
+    profiles: [ctrader]
+    command: ["php", "artisan", "ctrader:supervise"]
     stop_grace_period: 30s
+    healthcheck:
+      test: ["CMD", "php", "artisan", "runtime:health", "ctrader_supervisor", "--quiet"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 45s
+  migrate:
+    <<: *app
+    profiles: [tools]
+    restart: "no"
+    command: ["php", "artisan", "migrate", "--force", "--no-interaction"]
+    secrets: [app_key, db_migration_password]
+    environment:
+      <<: *environment
+      DB_USERNAME: duplikat_migrate
+      DB_PASSWORD_FILE: /run/secrets/db_migration_password
+      OPERATIONS_TOKEN_FILE: ""
+      TERMINAL_GATEWAY_WAKE_TOKEN_FILE: ""
+      CTRADER_CLIENT_SECRET_FILE: ""
+      STRIPE_SECRET_FILE: ""
+      STRIPE_WEBHOOK_SECRET_FILE: ""
+      PAYPAL_SECRET_FILE: ""
+      AXERVE_API_KEY_FILE: ""
+      MAIL_PASSWORD_FILE: ""
   web:
-    build:
-      context: .
-      target: web
-    ports: ["127.0.0.1:8080:80"]
-    depends_on: [app]
+    image: duplikat-web:${DUPLIKAT_RELEASE:-local}
+    build: {context: ., target: web}
+    depends_on:
+      app: {condition: service_healthy}
+    networks: [frontend]
     restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: ["/tmp:rw,noexec,nosuid,size=32m,uid=101,gid=101,mode=0700"]
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/up"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    logging: {driver: json-file, options: {max-size: "10m", max-file: "3"}}
+  gateway:
+    image: duplikat-gateway:${DUPLIKAT_RELEASE:-local}
+    build: {context: ., target: gateway}
+    command: ["--listen=0.0.0.0:8090", "--laravel=https://${APP_DOMAIN:?Set APP_DOMAIN}", "--max-sessions=${TERMINAL_GATEWAY_MAX_SESSIONS:-10000}"]
+    environment:
+      DUPLIKAT_WAKE_TOKEN_FILE: /run/secrets/gateway_wake_token
+    secrets: [gateway_wake_token]
+    networks: [frontend]
+    restart: unless-stopped
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8090/healthz"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    stop_grace_period: 15s
+    logging: {driver: json-file, options: {max-size: "10m", max-file: "3"}}
+  proxy:
+    image: duplikat-proxy:${DUPLIKAT_RELEASE:-local}
+    build: {context: ., target: proxy}
+    environment:
+      APP_DOMAIN: ${APP_DOMAIN:?Set APP_DOMAIN}
+      ACME_EMAIL: ${ACME_EMAIL:?Set ACME_EMAIL}
+      DUPLIKAT_FRONTEND_SUBNET: ${DUPLIKAT_FRONTEND_SUBNET:-172.30.0.0/24}
+      DUPLIKAT_FRONTEND_GATEWAY: ${DUPLIKAT_FRONTEND_GATEWAY:-172.30.0.1}
+    ports: ["80:80", "443:443", "443:443/udp"]
+    networks:
+      frontend:
+        ipv4_address: ${DUPLIKAT_PROXY_IP:-172.30.0.2}
+        aliases: ["${APP_DOMAIN:?Set APP_DOMAIN}"]
+    volumes: [caddydata:/data, caddyconfig:/config]
+    depends_on:
+      web: {condition: service_healthy}
+      gateway: {condition: service_healthy}
+    restart: unless-stopped
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
+    security_opt: ["no-new-privileges:true"]
+    logging: {driver: json-file, options: {max-size: "10m", max-file: "3"}}
+  prometheus:
+    image: prom/prometheus:latest@sha256:e04987641b57704f408e31f6373ba4138ecf27cb4a165d24aabb6c38fddd0f06
+    profiles: [observability]
+    command: ["--config.file=/etc/prometheus/prometheus.yml", "--storage.tsdb.path=/prometheus", "--storage.tsdb.retention.time=7d", "--storage.tsdb.retention.size=1GB"]
+    ports: ["127.0.0.1:9090:9090"]
+    networks: [frontend]
+    secrets: [operations_token]
+    volumes: ["./infra/prometheus.yml:/etc/prometheus/prometheus.yml:ro", "./infra/monitoring/alerts.yml:/etc/prometheus/alerts.yml:ro", "prometheusdata:/prometheus"]
+    depends_on:
+      web: {condition: service_healthy}
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    logging: {driver: json-file, options: {max-size: "10m", max-file: "3"}}
+  backup:
+    image: duplikat-backup:${DUPLIKAT_RELEASE:-local}
+    build: {context: ., dockerfile: infra/backup/Dockerfile}
+    profiles: [backup]
+    init: true
+    entrypoint: ["/bin/bash", "/opt/duplikat-client-entrypoint.sh"]
+    command: ["/opt/duplikat-backup/backup.sh"]
+    environment:
+      CLIENT_DB_HOST: mysql
+      CLIENT_DB_USER: duplikat_backup
+      CLIENT_DB_PASSWORD_FILE: /run/secrets/db_backup_password
+      CLIENT_DB_MODE: backup
+      BACKUP_DATABASE: duplikat
+      BACKUP_APP_KEY_FILE: /run/secrets/app_key
+      BACKUP_PASSPHRASE_FILE: /run/secrets/backup_passphrase
+      BACKUP_DIRECTORY: /var/backups/duplikat
+    secrets: [app_key, db_backup_password, backup_passphrase]
+    networks: [database]
+    volumes: ["backupdata:/var/backups/duplikat", "./infra/database-client-entrypoint.sh:/opt/duplikat-client-entrypoint.sh:ro"]
+    tmpfs: ["/tmp:rw,noexec,nosuid,size=${DUPLIKAT_BACKUP_TMPFS_SIZE:-256m},mode=1777"]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    depends_on:
+      mysql: {condition: service_healthy}
+  restore-mysql:
+    image: mysql:8.4@sha256:32e5836cf9530d670b55a27114f647c7d6bca27efacb87b47f83b41e7362c378
+    profiles: [restore-drill]
+    environment:
+      MYSQL_ROOT_PASSWORD_FILE: /run/secrets/restore_root_password
+      MYSQL_ROOT_HOST: "%"
+    secrets: [restore_root_password]
+    networks: [restore]
+    command: ["--event-scheduler=OFF", "--local-infile=OFF", "--character-set-server=utf8mb4", "--collation-server=utf8mb4_0900_bin"]
+    volumes: [restoredata:/var/lib/mysql]
+  restore-drill:
+    image: duplikat-backup:${DUPLIKAT_RELEASE:-local}
+    build: {context: ., dockerfile: infra/backup/Dockerfile}
+    profiles: [restore-drill]
+    init: true
+    entrypoint: ["/bin/bash", "/opt/duplikat-client-entrypoint.sh"]
+    command: ["/opt/duplikat-backup/restore-drill.sh"]
+    environment:
+      CLIENT_DB_HOST: restore-mysql
+      CLIENT_DB_USER: root
+      CLIENT_DB_PASSWORD_FILE: /run/secrets/restore_root_password
+      CLIENT_DB_MODE: restore
+      RESTORE_TARGET_HOST: restore-mysql
+      RESTORE_ALLOWED_HOST: restore-mysql
+      RESTORE_TARGET_PORT: 3306
+      RESTORE_DATABASE: duplikat
+      RESTORE_DIRECTORY: /var/backups/duplikat/restore
+      BACKUP_PASSPHRASE_FILE: /run/secrets/backup_passphrase
+    secrets: [restore_root_password, backup_passphrase]
+    networks: [restore]
+    volumes: ["backupdata:/var/backups/duplikat", "./infra/database-client-entrypoint.sh:/opt/duplikat-client-entrypoint.sh:ro"]
+    tmpfs: ["/tmp:rw,noexec,nosuid,size=${DUPLIKAT_BACKUP_TMPFS_SIZE:-256m},mode=1777"]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    depends_on: [restore-mysql]
   mysql:
-    image: mysql:8.4
+    image: duplikat-mysql:${DUPLIKAT_RELEASE:-local}
+    build: {context: ., target: mysql}
     environment:
       MYSQL_DATABASE: duplikat
-      MYSQL_USER: duplikat
-      MYSQL_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD in .env}
-      MYSQL_ROOT_PASSWORD: ${DB_ROOT_PASSWORD:?Set DB_ROOT_PASSWORD in .env}
-    command: ["--character-set-server=utf8mb4", "--collation-server=utf8mb4_0900_bin", "--default-storage-engine=InnoDB"]
+      MYSQL_ROOT_PASSWORD_FILE: /run/secrets/db_root_password
+    secrets: [db_root_password, db_runtime_password, db_migration_password, db_backup_password]
+    command: ["--character-set-server=utf8mb4", "--collation-server=utf8mb4_0900_bin", "--default-storage-engine=InnoDB", "--local-infile=OFF", "--event-scheduler=OFF"]
+    networks: [database]
     volumes: ["mysqldata:/var/lib/mysql"]
     healthcheck:
-      test: ["CMD-SHELL", "MYSQL_PWD=\"$$MYSQL_PASSWORD\" mysql -h 127.0.0.1 -u duplikat -D duplikat -e 'SELECT 1' >/dev/null 2>&1"]
+      test: ["CMD", "sh", "/usr/local/bin/duplikat-mysql-healthcheck"]
       interval: 5s
       timeout: 3s
-      retries: 20
+      retries: 30
+      start_period: 30s
     restart: unless-stopped
+    security_opt: ["no-new-privileges:true"]
+    logging: {driver: json-file, options: {max-size: "10m", max-file: "3"}}
+networks:
+  frontend:
+    ipam:
+      config:
+        - subnet: ${DUPLIKAT_FRONTEND_SUBNET:-172.30.0.0/24}
+          gateway: ${DUPLIKAT_FRONTEND_GATEWAY:-172.30.0.1}
+  database:
+    internal: true
+  restore:
+    internal: true
 volumes:
   mysqldata:
   reportexports:
+  caddydata:
+  caddyconfig:
+  prometheusdata:
+  backupdata:
+  restoredata:
+secrets:
+  app_key: {file: "${DUPLIKAT_SECRETS_DIR:-./secrets}/app_key"}
+  db_root_password: {file: "${DUPLIKAT_SECRETS_DIR:-./secrets}/db_root_password"}
+  db_runtime_password: {file: "${DUPLIKAT_SECRETS_DIR:-./secrets}/db_runtime_password"}
+  db_migration_password: {file: "${DUPLIKAT_SECRETS_DIR:-./secrets}/db_migration_password"}
+  db_backup_password: {file: "${DUPLIKAT_SECRETS_DIR:-./secrets}/db_backup_password"}
+  operations_token: {file: "${DUPLIKAT_SECRETS_DIR:-./secrets}/operations_token"}
+  gateway_wake_token: {file: "${DUPLIKAT_SECRETS_DIR:-./secrets}/gateway_wake_token"}
+  ctrader_client_secret: {file: "${DUPLIKAT_SECRETS_DIR:-./secrets}/ctrader_client_secret"}
+  stripe_secret: {file: "${DUPLIKAT_SECRETS_DIR:-./secrets}/stripe_secret"}
+  stripe_webhook_secret: {file: "${DUPLIKAT_SECRETS_DIR:-./secrets}/stripe_webhook_secret"}
+  paypal_secret: {file: "${DUPLIKAT_SECRETS_DIR:-./secrets}/paypal_secret"}
+  axerve_api_key: {file: "${DUPLIKAT_SECRETS_DIR:-./secrets}/axerve_api_key"}
+  mail_password: {file: "${DUPLIKAT_SECRETS_DIR:-./secrets}/mail_password"}
+  backup_passphrase: {file: "${DUPLIKAT_SECRETS_DIR:-./secrets}/backup_passphrase"}
+  restore_root_password: {file: "${DUPLIKAT_SECRETS_DIR:-./secrets}/restore_root_password"}

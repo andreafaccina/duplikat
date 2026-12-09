@@ -1,5 +1,15 @@
 .env*
 !.env.example
+!.env.production.example
+secrets
+**/*.pem
+**/*.key
+**/*.gpg
+**/*.sql
+**/*.sql.gz
+!infra/backup/fingerprint.sql
+!infra/backup/verify-ledger.sql
+infra/backup/artifacts
 .git
 .codex
 node_modules
@@ -12,6 +22,8 @@ storage/framework/cache/data/*
 storage/app/report-exports
 database/*.sqlite*
 public/hot
+public/build
+public/storage
 tests
 test-results
 playwright-report

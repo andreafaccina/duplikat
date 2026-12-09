@@ -1,0 +1,66 @@
+{
+	email {$ACME_EMAIL}
+	log default {
+		format filter {
+			wrap json
+			fields {
+				request>uri delete
+				request>headers delete
+			}
+		}
+	}
+}
+
+{$APP_DOMAIN} {
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options nosniff
+		Referrer-Policy no-referrer
+		-Server
+	}
+	@privateWake {
+		path /internal/wake
+		remote_ip {$DUPLIKAT_FRONTEND_SUBNET}
+		not remote_ip {$DUPLIKAT_FRONTEND_GATEWAY}
+	}
+	handle @privateWake {
+		reverse_proxy gateway:8090
+	}
+	@operations {
+		path /health/ready /metrics
+		remote_ip {$DUPLIKAT_FRONTEND_SUBNET}
+		not remote_ip {$DUPLIKAT_FRONTEND_GATEWAY}
+	}
+	handle @operations {
+		reverse_proxy web:8080 {
+			header_up X-Forwarded-Host {$APP_DOMAIN}
+			header_up X-Forwarded-Port 443
+		}
+	}
+	@privatePaths path /internal/* /health/ready /metrics
+	handle @privatePaths {
+		respond 404
+	}
+	@terminalRelay path /terminal-relay/exchange /terminal-relay/stream /terminal-relay/healthz
+	handle @terminalRelay {
+		uri strip_prefix /terminal-relay
+		reverse_proxy gateway:8090 {
+			flush_interval -1
+		}
+	}
+	handle /terminal-relay/* {
+		respond 404
+	}
+	@terminalOrigin path /exchange /stream /healthz
+	handle @terminalOrigin {
+		reverse_proxy gateway:8090 {
+			flush_interval -1
+		}
+	}
+	handle {
+		reverse_proxy web:8080 {
+			header_up X-Forwarded-Host {$APP_DOMAIN}
+			header_up X-Forwarded-Port 443
+		}
+	}
+}

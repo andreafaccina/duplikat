@@ -1,5 +1,9 @@
 # Schema database
 
+`runtime_heartbeats` conserva soltanto componente/istanza, stato, last_seen_at, expires_at e contatori limitati. Unique(component,instance) rende l'impulso un upsert; indice(expires_at,id) supporta la pulizia in lotti. Nessun identificatore tenant, payload, token o errore è ammesso nei dettagli. Non è un ledger di trading né un'autorizzazione: stopped/error scadono subito, TTL scaduto rende il processo unhealthy.
+
+`jobs_ready_lookup_index` su (queue,reserved_at,available_at,id) supporta lookup e metriche della coda senza leggere payload. Il tool isolato di carico crea anche `load_test_runs` soltanto nel proprio database temporaneo `duplikat_load_*`: questa tabella non è una migrazione né una dipendenza di produzione.
+
 `trading_accounts.max_open_positions` è un intero nullable: NULL disattiva il limite aggiuntivo; 1..200 limita l'ammissione delle nuove copie sul follower. Il controllo usa il valore grezzo per rifiutare configurazioni non valide prima di calcolare conteggi. Il rollback non elimina limiti ancora configurati. Non vengono aggiunte tabelle di prenotazione: si riusano posizioni, snapshot e comandi in volo dei tre motori.
 
 `report_exports` conserva proprietario, chiave richiesta/hash filtri, fonte/filtri immutabili, limite superiore ID, stato e generazione, token/lease del worker, disco/chiave file privati, righe/byte, errore pubblico e istanti di creazione/completamento/scadenza/pulizia. La chiave è unica per utente; indici separati supportano lista, ammissione delle richieste attive, scadenze, lease e pulizia rotante. La FK utente impedisce cancellazioni che perderebbero riferimenti ai file. Token, percorsi e metadati interni sono nascosti dal modello e assenti dal DTO. Il rollback non elimina un ledger popolato. I record e i riferimenti file restano dopo la pulizia per idempotenza e per ritentare la rimozione di un file scritto tardivamente.

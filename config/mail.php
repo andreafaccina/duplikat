@@ -1,5 +1,7 @@
 <?php
 
+use App\Services\SecretFiles;
+
 return [
 
     /*
@@ -44,7 +46,7 @@ return [
             'host' => env('MAIL_HOST', '127.0.0.1'),
             'port' => env('MAIL_PORT', 2525),
             'username' => env('MAIL_USERNAME'),
-            'password' => env('MAIL_PASSWORD'),
+            'password' => SecretFiles::value(env('MAIL_PASSWORD'), env('MAIL_PASSWORD_FILE'), 'MAIL_PASSWORD', allowEmpty: true),
             'timeout' => (int) env('MAIL_TIMEOUT', 10),
             'local_domain' => env('MAIL_EHLO_DOMAIN', parse_url((string) env('APP_URL', 'http://localhost'), PHP_URL_HOST)),
         ],

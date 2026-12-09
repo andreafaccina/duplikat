@@ -19,6 +19,7 @@ Il cockpit riprende l'organizzazione funzionale di trade-copier.com: conti, mast
 - Report attività per paper, MT4/MT5 hedging/netting e cTrader, con filtri UTC/conto/regola/simbolo, paginazione, CSV immediato ed export privato in background.
 - Monitoraggio dei propri collegamenti, esiti incerti, attese prolungate, errori paper e tempi MT4/MT5 e cTrader misurati dal server.
 - Migrazioni, Docker Compose Linux, CI SQLite/MySQL e test backend/browser.
+- Baseline VPS con TLS Caddy, segreti da file, ruoli MySQL separati, healthcheck/metriche private e supervisor cTrader multiutente.
 
 L'ambiente live di trading resta escluso. Il form manuale crea conti paper; cTrader si importa tramite OAuth, MT4/MT5 si collegano dalla pagina terminali. Il piano Free viene applicato ai motori; i pagamenti richiedono configurazione e collaudo dei merchant.
 
@@ -318,11 +319,13 @@ Perimetro del motore:
 - Fermare il worker prima della sincronizzazione manuale di conti/simboli, poi riavviarlo. I metadati scaduti impediscono nuove copie: sincronizzarli prima della scadenza prevista.
 - Disconnettere OAuth non chiude le posizioni sul broker e interrompe la loro gestione fino alla nuova autorizzazione.
 
-Con Docker Linux: impostare CTRADER_CONNECTION_ID in `.env`, poi `docker compose --profile ctrader up -d ctrader-worker`. La build Docker e i test MySQL vanno verificati in un ambiente Linux disponibile.
+Con Docker Linux usare `.env.production` e `docker compose --env-file .env.production --profile ctrader up -d ctrader-worker`. Il nuovo `ctrader:supervise` scopre le connessioni OAuth autorizzate e avvia worker entro un limite configurabile, con partizioni e backoff. Non serve impostare un singolo CTRADER_CONNECTION_ID. Il collaudo del container Linux e dei conti demo resta necessario.
 
 **Stato del collaudo:** il progetto include suite backend SQLite/MySQL, concorrenza multiprocesso MySQL, browser e Go gateway/agent/integrazione, con broker e provider controllati nei test. Le verifiche coprono anche market cross, strumenti generici, tranche, rischio economico, pending native e follower netting dedicato, report/export separati e wake privato. La suite Go usa vere connessioni HTTP/SSE con Laravel simulato: non esegue ordini broker. Compilazioni EA e binari Go locali non attestano una sessione operativa. Il precedente handshake TLS/WebSocket con l'endpoint demo ufficiale era senza autenticazione; app e conti cTrader reali devono ancora essere configurati per il collaudo autorizzato. Non sono stati avviati terminali né inviati ordini a un broker durante lo sviluppo. Test, failure injection locale e schema InnoDB non provano latenza commerciale, capacità per milioni di conti, consegna SMTP o disponibilità dei merchant. Collaudo demo per ciascuna capability, sandbox pagamenti, ripristino e prove di carico restano attività operative. La presenza dei job CI e della build Docker non dimostra l'avvenuta esecuzione remota.
 
 ## Analisi e architettura
+
+Il [runbook di produzione](docs/operations.md) descrive primo avvio, migrazioni con ruolo dedicato, segreti `_FILE`, TLS, monitoraggio e backup cifrato con restore su un MySQL separato. Include anche `system:load-test`, eseguibile soltanto su un database MySQL vuoto `duplikat_load_*` in local/testing. Restore e carico sono stati provati su fixture locali; deployment sulla VPS e capacità commerciale richiedono misure sul target.
 
 Leggere [architettura e confronto tecnologie](docs/architecture.md) prima di estendere il motore. Include topologia, scelta dei connettori, vincoli API ufficiali, semantica degli eventi e percorso verso la scala. Ulteriori specifiche:
 

@@ -19,10 +19,14 @@ func main() {
 	allowLocalHTTP := flag.Bool("allow-local-http", false, "Allow an HTTP Laravel target on loopback for local development")
 	maxSessions := flag.Int("max-sessions", 10000, "Maximum simultaneous terminal streams")
 	flag.Parse()
+	wakeToken, err := wakeTokenFromEnvironment()
+	if err != nil {
+		log.Fatal(err)
+	}
 
 	relay, err := gateway.New(gateway.Config{
 		LaravelURL: *laravel, AllowLocalHTTP: *allowLocalHTTP, MaxSessions: *maxSessions,
-		WakeToken: os.Getenv("DUPLIKAT_WAKE_TOKEN"),
+		WakeToken: wakeToken,
 	})
 	if err != nil {
 		log.Fatal(err)

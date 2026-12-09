@@ -1,0 +1,26 @@
+name: Production containers
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  linux-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Validate compose, secrets and entrypoint boundaries
+        run: node --test tests/Infrastructure/production.test.mjs
+      - name: Build and verify Linux production containers
+        run: bash tests/Infrastructure/production-smoke.sh
+        env:
+          DUPLIKAT_SMOKE: '1'
+      - name: Upload sanitized smoke output
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: production-smoke
+          path: .codex/production-smoke.log
+          if-no-files-found: ignore

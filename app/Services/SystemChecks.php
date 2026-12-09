@@ -20,11 +20,19 @@ class SystemChecks
         'trading_accounts', 'copy_rules', 'copy_rule_templates', 'trade_events', 'copy_executions', 'paper_positions', 'audit_entries',
         'terminal_links', 'terminal_snapshots', 'terminal_copies', 'terminal_commands',
         'ctrader_connections', 'ctrader_symbols', 'ctrader_copies', 'ctrader_commands',
+        'broker_position_snapshots', 'master_position_states', 'ctrader_pending_orders',
+        'terminal_netting_ledgers', 'terminal_netting_allocations', 'terminal_netting_commands', 'runtime_heartbeats',
         'billing_plans', 'billing_subscriptions', 'billing_checkouts', 'billing_invoices', 'billing_webhook_events',
         'billing_usage_periods', 'billing_usages', 'billing_provider_settings', 'billing_mandates', 'billing_renewals', 'operational_alerts', 'report_exports',
     ];
 
     public function __construct(private Migrator $migrator) {}
+
+    /** @return list<string> */
+    public static function requiredTables(): array
+    {
+        return self::RequiredTables;
+    }
 
     /** @return array{status: string, checked_at: string, checks: list<array<string, mixed>>} */
     public function snapshot(): array
@@ -95,7 +103,7 @@ class SystemChecks
         ];
     }
 
-    private function queueCompatible(): bool
+    public function queueCompatible(): bool
     {
         $queue = config('queue.connections.database', []);
         if (! is_array($queue)) {

@@ -1,0 +1,18 @@
+global:
+  scrape_interval: 15s
+  scrape_timeout: 5s
+rule_files:
+  - /etc/prometheus/alerts.yml
+scrape_configs:
+  - job_name: duplikat
+    metrics_path: /metrics
+    authorization:
+      type: Bearer
+      credentials_file: /run/secrets/operations_token
+    static_configs:
+      - targets: [web:8080]
+    sample_limit: 500
+    label_limit: 16
+    label_name_length_limit: 80
+    label_value_length_limit: 120
+    body_size_limit: 1MB

@@ -1,5 +1,7 @@
 # API v1
 
+I percorsi infrastrutturali `GET /health/ready` e `GET /metrics` sono separati da `/api/v1`, stateless e protetti da bearer privato `OPERATIONS_TOKEN_FILE`. Nel proxy di produzione sono accessibili soltanto dalla rete interna. Readiness restituisce 200/503 con stato e nomi dei controlli; metriche in formato Prometheus con label limitate, 503 se non è possibile una raccolta affidabile. Configurazione assente: 404; token errato: 401. Una sessione utente o amministratore non conferisce accesso. Vedere [operazioni](operations.md) per controlli, limiti e allarmi.
+
 Base URL `/api/v1`. JSON same-origin con cookie di sessione Laravel. Non è un'API pubblica per EA/agent: per quelli serve autenticazione service-to-service dedicata. Prima visita `GET /`, leggi il meta `csrf-token` e invialo nell'header `X-CSRF-TOKEN` con `Accept: application/json`. Login/registrazione rigenerano la sessione e restituiscono il nuovo `csrf_token`; aggiornare l'header. Nessun token broker richiesto o restituito.
 
 | Metodo | Endpoint | Input / risultato |

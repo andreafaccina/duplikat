@@ -1,5 +1,7 @@
 <?php
 
+use App\Services\SecretFiles;
+
 return [
 
     /*
@@ -97,11 +99,11 @@ return [
 
     'cipher' => 'AES-256-CBC',
 
-    'key' => env('APP_KEY'),
+    'key' => SecretFiles::value(env('APP_KEY'), env('APP_KEY_FILE'), 'APP_KEY'),
 
     'previous_keys' => [
         ...array_filter(
-            explode(',', (string) env('APP_PREVIOUS_KEYS', ''))
+            explode(',', (string) SecretFiles::value(env('APP_PREVIOUS_KEYS', ''), env('APP_PREVIOUS_KEYS_FILE'), 'APP_PREVIOUS_KEYS', allowEmpty: true))
         ),
     ],
 

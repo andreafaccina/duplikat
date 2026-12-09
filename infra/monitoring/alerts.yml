@@ -1,0 +1,51 @@
+groups:
+  - name: duplikat-runtime
+    rules:
+      - alert: DuplikatScrapeUnavailable
+        expr: up{job="duplikat"} == 0 or absent(up{job="duplikat"})
+        for: 2m
+        labels: {severity: critical}
+        annotations:
+          summary: "Metriche Duplikat non disponibili"
+      - alert: DuplikatNotReady
+        expr: duplikat_ready == 0
+        for: 1m
+        labels: {severity: critical}
+        annotations:
+          summary: "Dipendenze o configurazione del runtime non pronte"
+      - alert: DuplikatQueueWorkerMissing
+        expr: duplikat_runtime_instances{component="queue_worker"} < 1
+        for: 3m
+        labels: {severity: critical}
+        annotations:
+          summary: "Nessun worker fresco per la coda {{ $labels.queue }}"
+      - alert: DuplikatSchedulerMissing
+        expr: duplikat_runtime_instances{component="scheduler"} < 1
+        for: 3m
+        labels: {severity: warning}
+        annotations:
+          summary: "Heartbeat scheduler assente o scaduto"
+      - alert: DuplikatQueueDelayed
+        expr: duplikat_queue_oldest_ready_seconds{queue="copy"} > 10
+        for: 1m
+        labels: {severity: critical}
+        annotations:
+          summary: "Coda di copia in ritardo rispetto alla soglia operativa iniziale"
+      - alert: DuplikatCTraderUnsupervised
+        expr: (duplikat_ctrader_connections{state="active"} > 0) and on(job, instance) (duplikat_runtime_instances{component="ctrader_supervisor"} < 1)
+        for: 2m
+        labels: {severity: critical}
+        annotations:
+          summary: "Connessioni cTrader autorizzate senza supervisor fresco"
+      - alert: DuplikatCTraderLeaseMissing
+        expr: duplikat_ctrader_connections{state="stale"} > 0
+        for: 3m
+        labels: {severity: warning}
+        annotations:
+          summary: "Connessioni cTrader senza lease attivo"
+      - alert: DuplikatMetricsCapped
+        expr: duplikat_metrics_capped > 0
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: "Metriche troncate ai limiti di raccolta: verificare capacita e paginazione"
