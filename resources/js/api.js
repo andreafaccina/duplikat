@@ -31,6 +31,6 @@ export async function download(path, fallbackFilename) {
         throw responseError(response, data, 'Il server non ha restituito un file CSV. Riprova a esportare il report.');
     }
     const candidate = /(?:^|;)\s*filename="?([^";]+)"?/i.exec(response.headers.get('Content-Disposition') || '')?.[1];
-    const validName = value => /^duplikat-(paper|terminals|ctrader)-\d{4}-\d{2}-\d{2}-\d{4}-\d{2}-\d{2}\.csv$/.test(value || '');
+    const validName = value => /^duplikat-(paper|terminals|netting|ctrader)-\d{4}-\d{2}-\d{2}-\d{4}-\d{2}-\d{2}\.csv$/.test(value || '');
     return { blob: await response.blob(), filename: validName(candidate) ? candidate : validName(fallbackFilename) ? fallbackFilename : 'duplikat-report.csv' };
 }

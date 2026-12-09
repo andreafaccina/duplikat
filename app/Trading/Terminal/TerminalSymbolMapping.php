@@ -36,7 +36,80 @@ class TerminalSymbolMapping
 
     public function validName(string $name, string $canonical): bool
     {
-        return in_array($canonical, ['EURUSD', 'GBPUSD'], true) && preg_match('/^'.$canonical.'[A-Za-z0-9_.#-]{0,34}$/D', $name) === 1;
+        if (! $this->validIdentifier($canonical) || ! $this->validIdentifier($name)) {
+            return false;
+        }
+
+        return ! in_array($canonical, ['EURUSD', 'GBPUSD'], true) || str_starts_with($name, $canonical);
+    }
+
+    public function validIdentifier(mixed $value): bool
+    {
+        return is_string($value) && preg_match('/^[A-Za-z0-9_.#-]{1,40}$/D', $value) === 1;
+    }
+
+    public function canonical(array $spec): ?string
+    {
+        $pair = $this->assetPair($spec);
+        if ($pair !== null) {
+            return $pair[0].$pair[1];
+        }
+        $name = $spec['name'] ?? null;
+        if (! $this->validIdentifier($name)) {
+            return null;
+        }
+        if (in_array($name, ['EURUSD', 'GBPUSD'], true) || $this->validIsin($spec['isin'] ?? null)) {
+            return $name;
+        }
+
+        return null;
+    }
+
+    /** Broker-provided identifiers are compared exactly; display names never prove a non-FX instrument. */
+    public function sameInstrument(array $source, array $target, string $canonical): bool
+    {
+        if (($source['expiration_at'] ?? null) !== ($target['expiration_at'] ?? null)) {
+            return false;
+        }
+        $sourceIsin = $source['isin'] ?? null;
+        $targetIsin = $target['isin'] ?? null;
+        if ($sourceIsin !== null || $targetIsin !== null) {
+            return $this->validIsin($sourceIsin) && $sourceIsin === $targetIsin
+                && ($source['base_currency'] ?? null) === ($target['base_currency'] ?? null)
+                && ($source['quote_currency'] ?? null) === ($target['quote_currency'] ?? null);
+        }
+        if (in_array($canonical, ['EURUSD', 'GBPUSD'], true) && ($source['name'] ?? null) === $canonical && ($target['name'] ?? null) === $canonical) {
+            foreach ([$source, $target] as $spec) {
+                if ((($spec['base_currency'] ?? null) !== null || ($spec['quote_currency'] ?? null) !== null)
+                    && (($spec['base_currency'] ?? null) !== substr($canonical, 0, 3) || ($spec['quote_currency'] ?? null) !== substr($canonical, 3, 3))) {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+        $sourcePair = $this->assetPair($source);
+        $targetPair = $this->assetPair($target);
+        if ($sourcePair !== null || $targetPair !== null) {
+            return $sourcePair !== null && $sourcePair === $targetPair && $canonical === $sourcePair[0].$sourcePair[1];
+        }
+
+        return false;
+    }
+
+    /** @return array{string, string}|null */
+    private function assetPair(array $spec): ?array
+    {
+        $base = $spec['base_currency'] ?? null;
+        $quote = $spec['quote_currency'] ?? null;
+
+        return is_string($base) && is_string($quote) && $base !== $quote
+            && preg_match('/^[A-Z][A-Z0-9]{0,15}$/D', $base) === 1 && preg_match('/^[A-Z][A-Z0-9]{0,15}$/D', $quote) === 1 ? [$base, $quote] : null;
+    }
+
+    private function validIsin(mixed $value): bool
+    {
+        return is_string($value) && preg_match('/^[A-Z]{2}[A-Z0-9]{9}[0-9]$/D', $value) === 1;
     }
 
     public function target(TerminalCopy $copy): string
@@ -59,15 +132,8 @@ class TerminalSymbolMapping
         } catch (Throwable) {
             return false;
         }
-        foreach ([$sourceSpec, $targetSpec] as $spec) {
-            if ($source !== $canonical || $target !== $canonical || ($spec['base_currency'] ?? null) !== null || ($spec['quote_currency'] ?? null) !== null) {
-                if (($spec['base_currency'] ?? null) !== substr($canonical, 0, 3) || ($spec['quote_currency'] ?? null) !== substr($canonical, 3, 3)) {
-                    return false;
-                }
-            }
-        }
 
-        return true;
+        return $this->sameInstrument($sourceSpec, $targetSpec, $canonical);
     }
 
     public function locked(CopyRule $rule): bool

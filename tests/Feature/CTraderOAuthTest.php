@@ -153,15 +153,15 @@ class CTraderOAuthTest extends TestCase
         $this->assertDatabaseCount('trading_accounts', 0);
     }
 
-    public function test_sync_skips_netted_accounts_and_does_not_create_symbols(): void
+    public function test_sync_imports_netted_accounts_for_master_use(): void
     {
         $connection = CTraderConnection::factory()->create();
         $this->actingAs(User::findOrFail($connection->user_id));
         $this->discoveryClient([['ctidTraderAccountId' => 100, 'isLive' => false]], [], ['accountType' => 'NETTED']);
 
-        $this->postJson('/api/v1/ctrader/sync')->assertOk()->assertJsonPath('imported', 0)->assertJsonPath('skipped.0.reason', 'hedged_unrestricted_account_required');
-        $this->assertDatabaseCount('trading_accounts', 0);
-        $this->assertDatabaseCount('ctrader_symbols', 0);
+        $this->postJson('/api/v1/ctrader/sync')->assertOk()->assertJsonPath('imported', 1);
+        $this->assertDatabaseHas('trading_accounts', ['broker_account_id' => '100', 'account_type' => 'NETTED']);
+        $this->assertDatabaseCount('ctrader_symbols', 1);
     }
 
     public function test_status_and_disconnect_cannot_reveal_or_modify_another_workspace(): void

@@ -69,7 +69,7 @@ class RuleTemplates
     {
         return ['id' => $template->id, 'name' => $template->name, ...$this->settings->canonical([
             'multiplier_bps' => $template->multiplier_bps, 'fixed_volume_micros' => $template->fixed_volume_micros,
-            'symbols' => $template->symbols, 'opening_policy' => $template->opening_policy,
+            'symbols' => $template->symbols, 'opening_policy' => $template->opening_policy, 'risk_policy' => $template->risk_policy,
         ]), 'created_at' => $template->created_at?->utc()->toISOString()];
     }
 }

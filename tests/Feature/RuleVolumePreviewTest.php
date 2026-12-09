@@ -154,7 +154,7 @@ class RuleVolumePreviewTest extends TestCase
             ['master_volume_micros', true], ['master_volume_micros', 100000.0], ['multiplier_bps', true], ['multiplier_bps', 10000.0],
             ['fixed_volume_micros', false], ['fixed_volume_micros', 10000.0], ['master_volume_micros', 0], ['master_volume_micros', 100000001],
             ['multiplier_bps', 0], ['multiplier_bps', 100001], ['fixed_volume_micros', 0], ['fixed_volume_micros', 100000001],
-            ['master_volume_micros', '1e4'], ['fixed_volume_micros', []], ['symbol', 'XAUUSD'], ['symbol', ['EURUSD']]];
+            ['master_volume_micros', '1e4'], ['fixed_volume_micros', []], ['symbol', 'XAUUSD|buy'], ['symbol', ['EURUSD']]];
     }
 
     public function test_required_fields_unknown_keys_and_cross_family_mapping_are_rejected(): void

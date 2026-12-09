@@ -5,8 +5,12 @@ namespace App\Trading\Terminal;
 use App\Models\AuditEntry;
 use App\Models\TerminalCommand;
 use App\Models\TerminalLink;
+use App\Models\TradingAccount;
 use App\Models\User;
 use App\Services\Billing\Entitlements;
+use App\Trading\EconomicRisk;
+use App\Trading\EconomicSnapshot;
+use App\Trading\MasterSources;
 use App\Trading\OpeningPolicy;
 use App\Trading\PositionLimit;
 use App\Trading\SymbolExposureLimit;
@@ -16,15 +20,18 @@ class TerminalDelivery
 {
     public function __construct(private Entitlements $entitlements, private TerminalSymbolMapping $mapping, private OpeningPolicy $openingPolicy,
         private PositionLimit $positionLimit, private TerminalPositionLimit $positionCount, private SymbolExposureLimit $symbolExposureLimit,
-        private TerminalSymbolExposure $symbolExposure, private VolumeSizer $volumeSizer) {}
+        private TerminalSymbolExposure $symbolExposure, private VolumeSizer $volumeSizer, private MasterSources $masterSources) {}
 
     /** Caller holds the owner and link row locks; dispatch is committed before the command leaves Laravel. */
     public function claim(TerminalLink $link): ?string
     {
         $link->unsetRelation('account')->unsetRelation('snapshot');
         $link->loadMissing(['snapshot', 'account']);
+        if ($link->account->account_type === 'NETTED') {
+            return app(NettingDelivery::class)->claim($link);
+        }
         if ($link->status !== 'online' || ! $link->lease_expires_at?->isFuture() || ! $link->last_seen_at?->gt(now()->subSeconds(15))
-            || $link->account->mode !== 'terminal_demo' || ! $link->snapshot?->continuity_ok
+            || $link->account->mode !== 'terminal_demo' || $link->account->account_type === 'NETTED' || ! $link->snapshot?->continuity_ok
             || ! $link->snapshot->observed_at->gt(now()->subSeconds(30)) || ! $link->snapshot->account_state['connected'] || ! $link->snapshot->account_state['trade_allowed']) {
             return null;
         }
@@ -83,9 +90,12 @@ class TerminalDelivery
         if (! $pair || $pair['follower'] !== $target || ($command->payload['symbol'] ?? null) !== $target) {
             return 'symbol_mapping_changed';
         }
-        $master = TerminalLink::where('user_id', $follower->user_id)->where('trading_account_id', $rule->master_account_id)
-            ->with('snapshot:id,terminal_link_id,symbols')->first(['id']);
-        $sourceSpec = collect($master?->snapshot?->symbols ?? [])->firstWhere('name', $copy->symbol);
+        $masterAccount = TradingAccount::where('user_id', $follower->user_id)->find($rule->master_account_id);
+        $master = $masterAccount ? $this->masterSources->terminal($masterAccount) : null;
+        if ($master === null) {
+            return 'source_snapshot_unavailable';
+        }
+        $sourceSpec = collect($master['symbols'])->firstWhere('name', $copy->symbol);
         $targetSpec = collect($follower->snapshot->symbols)->firstWhere('name', $target);
         if (! $sourceSpec || ! $targetSpec || ! $this->mapping->compatible($sourceSpec, $targetSpec, $pair['canonical'], $copy->symbol, $target)) {
             return 'symbol_specification_mismatch';
@@ -95,17 +105,23 @@ class TerminalDelivery
         }
         if (array_key_exists('sizing', $command->payload)) {
             $sizing = $command->payload['sizing'];
-            if (! is_array($sizing) || count($sizing) !== 2 || ! array_key_exists('fixed_volume_micros', $sizing) || ! array_key_exists('multiplier_bps', $sizing)
+            if (! is_array($sizing) || count($sizing) !== ($rule->risk_policy === null ? 2 : 3) || ! array_key_exists('fixed_volume_micros', $sizing) || ! array_key_exists('multiplier_bps', $sizing)
                 || $sizing['fixed_volume_micros'] !== $rule->fixed_volume_micros
+                || ($sizing['risk_policy'] ?? null) != $rule->risk_policy
                 || $sizing['multiplier_bps'] !== ($rule->fixed_volume_micros === null ? (int) $rule->multiplier_bps : null)) {
                 return 'configuration_changed';
             }
         }
-        $volume = $this->volumeSizer->microLots((int) $copy->source_initial_volume_micros, (int) $rule->multiplier_bps,
-            $rule->fixed_volume_micros, (int) $targetSpec['lot_step_micros'])['rounded']->toInt();
-        if ($volume !== $command->requested_volume_micros) {
+        $sized = app(EconomicRisk::class)->opening($rule, $masterAccount, $follower->account, (int) $copy->source_initial_volume_micros,
+            1000000, 1000000, (int) $targetSpec['lot_step_micros'],
+            app(EconomicSnapshot::class)->terminalInstrument($targetSpec, $follower->snapshot->observed_at), $copy->side, $command->payload['stop_loss']);
+        if ($sized['reason']) {
+            return $sized['reason'];
+        }
+        if (! $sized['rounded']->isEqualTo($command->requested_volume_micros)) {
             return 'configuration_changed';
         }
+        $volume = $sized['rounded']->toInt();
         if ($volume < $targetSpec['min_lot_micros'] || $volume > $targetSpec['max_lot_micros'] || $volume > $follower->account->max_order_micros) {
             return 'volume_limit';
         }
@@ -121,6 +137,7 @@ class TerminalDelivery
     public function headers(TerminalLink $link): array
     {
         $pending = TerminalCommand::where('user_id', $link->user_id)->where('status', 'queued')->distinct()->pluck('terminal_link_id');
+        $pending = $pending->concat(app(NettingDelivery::class)->pendingLinks($link->user_id))->unique();
 
         return [
             'Content-Type' => 'text/plain; charset=UTF-8',

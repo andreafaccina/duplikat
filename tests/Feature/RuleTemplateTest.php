@@ -196,7 +196,7 @@ class RuleTemplateTest extends TestCase
             ['name', '   ', 'name'], ['name', str_repeat('a', 81), 'name'], ['name', null, 'name'],
             ['multiplier_bps', 0, 'multiplier_bps'], ['multiplier_bps', 100001, 'multiplier_bps'], ['multiplier_bps', true, 'multiplier_bps'], ['multiplier_bps', 1.0, 'multiplier_bps'],
             ['fixed_volume_micros', 0, 'fixed_volume_micros'], ['fixed_volume_micros', 100000001, 'fixed_volume_micros'], ['fixed_volume_micros', true, 'fixed_volume_micros'], ['fixed_volume_micros', 1.0, 'fixed_volume_micros'],
-            ['symbols', [], 'symbols'], ['symbols', ['EURUSD', 'EURUSD'], 'symbols.0'], ['symbols', ['XAUUSD'], 'symbols.0'], ['symbols', ['chosen' => 'EURUSD'], 'symbols'],
+            ['symbols', [], 'symbols'], ['symbols', ['EURUSD', 'EURUSD'], 'symbols.0'], ['symbols', ['XAUUSD|buy'], 'symbols.0'], ['symbols', ['chosen' => 'EURUSD'], 'symbols'],
             ['opening_policy', ['sides' => ['buy'], 'windows' => []], 'opening_policy'],
             ['opening_policy', ['sides' => [], 'windows' => null], 'opening_policy'],
             ['opening_policy', ['sides' => ['buy', 'buy'], 'windows' => null], 'opening_policy'],

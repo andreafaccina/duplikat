@@ -77,7 +77,7 @@ test('terminal pairing reveals the agent token once and never persists it in bro
     await expect(page.getByLabel('Token dell’agente', { exact: true })).toHaveCount(0);
 });
 
-test('copy configuration allows verified MT4 to MT5 accounts while excluding pending and other environments', async ({ page }) => {
+test('copy configuration allows cross demo accounts while keeping pending terminals and paper separate', async ({ page }) => {
     await mockApi(page);
     await page.goto('/');
     await page.getByRole('button', { name: 'Impostazioni copia', exact: true }).click();
@@ -86,9 +86,9 @@ test('copy configuration allows verified MT4 to MT5 accounts while excluding pen
     const follower = page.getByLabel('Conto follower', { exact: true });
     await expect(master.getByRole('option', { name: 'Pending terminal', exact: false })).toHaveCount(0);
     await master.selectOption({ label: 'Terminal master · MT4 demo' });
-    await expect(follower.getByRole('option')).toHaveText(['Seleziona il follower', 'Terminal follower · MT5 demo']);
+    await expect(follower.getByRole('option')).toHaveText(['Seleziona il follower', 'cTrader master · cTrader demo', 'cTrader follower · cTrader demo', 'Terminal follower · MT5 demo']);
     await master.selectOption({ label: 'cTrader master · cTrader demo' });
-    await expect(follower.getByRole('option')).toHaveText(['Seleziona il follower', 'cTrader follower · cTrader demo']);
+    await expect(follower.getByRole('option')).toHaveText(['Seleziona il follower', 'cTrader follower · cTrader demo', 'Terminal master · MT4 demo', 'Terminal follower · MT5 demo']);
     await master.selectOption({ label: 'Paper master' });
     await expect(follower.getByRole('option')).toHaveText(['Seleziona il follower', 'Paper follower']);
     await page.getByRole('button', { name: 'Chiudi pannello', exact: true }).click();

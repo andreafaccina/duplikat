@@ -44,7 +44,7 @@ class ExecutionReportRequest extends FormRequest
         $source = is_string($this->input('source')) ? $this->input('source') : '';
 
         return [
-            'source' => ['required', 'string', Rule::in(['paper', 'terminals', 'ctrader'])],
+            'source' => ['required', 'string', Rule::in(['paper', 'terminals', 'ctrader', 'netting'])],
             'date_from' => ['required', 'string', 'date_format:Y-m-d'],
             'date_to' => ['required', 'string', 'date_format:Y-m-d', 'before_or_equal:9999-12-30'],
             'status' => ['nullable', 'string', Rule::in(ExecutionReports::statuses($source))],

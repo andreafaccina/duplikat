@@ -4,6 +4,7 @@
 #property description "Duplikat HTTPS bridge for demo hedging accounts only."
 
 #include "../common/DuplikatBridge.mqh"
+#include "../common/DuplikatRisk.mqh"
 
 input string DuplikatUrl = "https://your-duplikat.example";
 input string AgentToken = "";
@@ -13,9 +14,12 @@ input string LocalRelayUrl = "http://127.0.0.1:8091";
 input string DuplikatSymbols = "EURUSD,GBPUSD";
 input int DeviationPoints = 20;
 input int MaxQuoteAgeSeconds = 20;
+input bool EnableNettingFollower = false;
 
 long CapturedLogin = 0;
 string CapturedServer = "";
+
+#include "../common/DuplikatNetting.mqh"
 
 string Mt5Unsigned(const ulong value)
 {
@@ -38,12 +42,14 @@ bool TerminalIdentityValid()
       && AccountInfoInteger(ACCOUNT_LOGIN) == CapturedLogin
       && AccountInfoString(ACCOUNT_SERVER) == CapturedServer
       && AccountInfoInteger(ACCOUNT_TRADE_MODE) == ACCOUNT_TRADE_MODE_DEMO
-      && AccountInfoInteger(ACCOUNT_MARGIN_MODE) == ACCOUNT_MARGIN_MODE_RETAIL_HEDGING;
+      && (AccountInfoInteger(ACCOUNT_MARGIN_MODE) == ACCOUNT_MARGIN_MODE_RETAIL_HEDGING
+         || AccountInfoInteger(ACCOUNT_MARGIN_MODE) == ACCOUNT_MARGIN_MODE_RETAIL_NETTING);
 }
 
 bool Mt5TradingAllowed()
 {
    return TerminalIdentityValid()
+      && AccountInfoInteger(ACCOUNT_MARGIN_MODE) == ACCOUNT_MARGIN_MODE_RETAIL_HEDGING
       && (bool)TerminalInfoInteger(TERMINAL_CONNECTED)
       && (bool)TerminalInfoInteger(TERMINAL_TRADE_ALLOWED)
       && (bool)MQLInfoInteger(MQL_TRADE_ALLOWED)
@@ -91,8 +97,11 @@ string Mt5SymbolJson(const string name)
       + ",\"lot_step_micros\":" + IntegerToString(stepMicros)
       + ",\"contract_size\":" + BridgeJsonString(DoubleToString(contract, 8))
       + ",\"digits\":" + IntegerToString(digits)
-      + ",\"base_currency\":" + BridgeCurrencyJson(SymbolInfoString(name, SYMBOL_CURRENCY_BASE))
-      + ",\"quote_currency\":" + BridgeCurrencyJson(SymbolInfoString(name, SYMBOL_CURRENCY_PROFIT)) + "}";
+      + ",\"base_currency\":" + BridgeAssetJson(SymbolInfoString(name, SYMBOL_CURRENCY_BASE))
+      + ",\"quote_currency\":" + BridgeAssetJson(SymbolInfoString(name, SYMBOL_CURRENCY_PROFIT))
+      + ",\"isin\":" + BridgeIsinJson(SymbolInfoString(name, SYMBOL_ISIN))
+      + ",\"expiration_at\":" + BridgeExpirationJson(SymbolInfoInteger(name, SYMBOL_EXPIRATION_TIME))
+      + ",\"economics\":" + DuplikatRiskSymbol(name) + "}";
 }
 
 bool Mt5HasPendingMarketExecution()
@@ -196,15 +205,18 @@ string TerminalSnapshotBody(const string sessionId, const long sequence, const l
    }
    if(!TerminalIdentityValid() || !(bool)TerminalInfoInteger(TERMINAL_CONNECTED))
       return "";
+   string nettingProof=Mt5NettingSnapshot(observedAt);
    return "{\"session_id\":" + BridgeJsonString(sessionId)
       + ",\"sequence\":" + IntegerToString(sequence)
       + ",\"observed_at\":" + IntegerToString(observedAt)
       + ",\"account\":{\"platform\":\"mt5\",\"login\":" + BridgeJsonString(IntegerToString(CapturedLogin))
       + ",\"server\":" + BridgeJsonString(CapturedServer)
-      + ",\"demo\":true,\"hedged\":true,\"connected\":true,\"trade_allowed\":" + (Mt5TradingAllowed() ? "true" : "false")
+      + ",\"demo\":true,\"hedged\":" + (AccountInfoInteger(ACCOUNT_MARGIN_MODE) == ACCOUNT_MARGIN_MODE_RETAIL_HEDGING ? "true" : "false")
+      + ",\"connected\":true,\"trade_allowed\":" + (Mt5TradingAllowed() ? "true" : "false")
       + ",\"currency\":" + BridgeJsonString(AccountInfoString(ACCOUNT_CURRENCY))
+      + ",\"economics\":" + DuplikatRiskAccount()
       + "},\"symbols\":[" + symbols + "],\"positions\":[" + positions
-      + "],\"receipts\":" + BridgeReceiptJson() + ",\"continuity_ok\":true}";
+      + "],\"receipts\":" + BridgeReceiptJson() + ",\"netting_proof\":" + nettingProof + ",\"continuity_ok\":true}";
 }
 
 bool Mt5Quote(const string symbol, MqlTick &tick)
@@ -311,6 +323,11 @@ string Mt5OpenedPositionTicket(const BridgeCommand &command, const ulong deal)
 
 void TerminalExecute(const BridgeCommand &command, BridgeReceipt &receipt)
 {
+   if(command.netting)
+   {
+      Mt5ExecuteNetting(command,receipt);
+      return;
+   }
    receipt.command_id = command.id;
    receipt.status = "rejected";
    receipt.ticket = "";
@@ -340,11 +357,6 @@ void TerminalExecute(const BridgeCommand &command, BridgeReceipt &receipt)
    if(!SymbolSelect(command.symbol, true))
    {
       receipt.error_code = "MT5_SYMBOL_NOT_AVAILABLE";
-      return;
-   }
-   if(command.kind == "open" && !BridgeSymbolCurrenciesMatch(command.symbol))
-   {
-      receipt.error_code = "MT5_SYMBOL_CURRENCY_MISMATCH";
       return;
    }
    if(!Mt5ValidPrice(command.symbol, command.stop_loss) || !Mt5ValidPrice(command.symbol, command.take_profit))
@@ -496,12 +508,12 @@ int OnInit()
    CapturedServer = AccountInfoString(ACCOUNT_SERVER);
    if(!TerminalIdentityValid() || CapturedServer == "")
    {
-      Print("Duplikat MT5 requires a logged-in demo hedging account. No trade was sent.");
+      Print("Duplikat MT5 requires a logged-in demo account. Netting accounts are supported as masters only.");
       return INIT_FAILED;
    }
    if(!BridgeConfigureSymbols(DuplikatSymbols))
    {
-      Print("Duplikat MT5: DuplikatSymbols must list 1 to 10 distinct, available EURUSD/GBPUSD family symbols (maximum 40 characters each).");
+      Print("Duplikat MT5: DuplikatSymbols must list 1 to 10 distinct available broker symbols (ASCII letters, digits, _, ., # or -; maximum 40 characters each).");
       return INIT_PARAMETERS_INCORRECT;
    }
    if(!BridgeInitialize(DuplikatUrl, AgentToken, AllowLocalHttp, "mt5-" + IntegerToString(CapturedLogin) + "-" + CapturedServer))

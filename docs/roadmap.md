@@ -4,14 +4,14 @@ Questa lista descrive lo stato e le evoluzioni previste. Sono implementati il mo
 
 | Priorità | Funzione | Perimetro |
 |---|---|---|
-| Essenziale | Connettori broker | cTrader/MT5/MT4 implementati per demo; restano collaudo operativo, ambiente live e copia incrociata cTrader↔MetaTrader |
-| Essenziale | Riconciliazione | Allineamento del ledger con ordini e posizioni broker, recupero eventi e risoluzione degli esiti incerti prima dei retry |
-| Essenziale | Gestione ordini | SL/TP, modifiche, chiusure parziali, ordini pendenti, esecuzioni parziali, netting e hedging |
-| Implementato per MT4/MT5 e cTrader demo, da estendere | Mapping simboli | Alias espliciti EURUSD/GBPUSD, valute/specs verificate e identità congelata; restano altri strumenti, conversioni e collaudo broker |
-| Essenziale | Gestione rischio | Dimensionamento per equity/rischio, margine, esposizione, limiti monetari e controlli su prezzi ed eventi obsoleti |
+| Implementato per demo, da collaudare sui broker | Connettori broker | MT4/MT5/cTrader, market cross cTrader↔MetaTrader e master NETTED; ambiente live e altre piattaforme restano da realizzare |
+| Implementato, da ampliare nel collaudo operativo | Riconciliazione | Snapshot autorevoli, identità persistenti e gestione conservativa degli esiti incerti; nessun retry cieco dopo timeout |
+| Implementato con perimetri distinti | Gestione ordini | Market hedging con SL/TP e riduzioni; incrementi per tranche LIFO con quota propria e guard dopo gap. Pending native cTrader hedged LIMIT/STOP GTC/GTD e follower netting MT5 dedicato/FOK sono opt-in disabilitati per default; pending MT/cross e follower cTrader NETTED restano esclusi |
+| Implementato su cataloghi provati, da collaudare sui broker | Mapping simboli | Fino a 10 simboli per regola/modello, coppie compatibili esplicite da asset/ISIN e specifiche coerenti; nome/ID cTrader e autorizzazione comuni da soli non provano un CFD fra conti diversi |
+| Implementato con dati verificati e limiti espliciti | Gestione rischio | Equity nella stessa valuta; percentuale su SL e massimo rischio per trade su modelli lineari MT5/Forex MT4, indisponibili su follower cTrader senza prova monetaria. Soglie sul margine corrente e perdita flottante; restano conversioni FX, margine dopo ordine e garanzie di perdita effettiva |
 | Implementato nei tre motori, da collaudare sui broker | Posizioni contemporanee | Limite opzionale per follower, conteggio prudente di posizioni rilevate/manuali e aperture in volo; chiusure e protezioni consentite |
 | Implementato nei tre motori, da collaudare sui broker | Esposizione per simbolo | Limite opzionale lordo per esatto strumento follower, BUY/SELL sommati, snapshot e aperture in lavorazione, ricontrollo prima della consegna |
-| Implementato nei tre motori, da collaudare sui broker | Dimensionamento volumi | Moltiplicatore oppure lotto fisso follower, step e limiti conservati, chiusure sui volumi iniziali |
+| Implementato nei motori demo, da collaudare sui broker | Dimensionamento volumi | Moltiplicatore, lotto fisso oppure policy economica compatibile, con floor allo step e limiti; chiusure sui rapporti iniziali. Le stime allo SL escludono gap/slippage, swap e commissioni |
 | Implementato sui dati locali | Anteprima dimensionamento | Esempio dal drawer con aritmetica condivisa, arrotondamenti e limiti statici; nessun controllo di margine/esposizione corrente né autorizzazione all'apertura |
 | Implementato nei tre motori, da collaudare sui broker | Filtri nuove aperture | Direzioni BUY/SELL e fino a 28 fasce settimanali UTC per regola, ricontrollo prima della consegna; chiusure e protezioni sempre consentite |
 | Implementato, da collaudare la consegna email | Sicurezza utenti | Recupero password, verifica email, MFA TOTP e recovery code, revoca sessioni; segreti cifrati e notifiche su coda separata |
@@ -22,7 +22,7 @@ Questa lista descrive lo stato e le evoluzioni previste. Sono implementati il mo
 | Implementato sui dati locali | Guida iniziale | Percorsi paper/MT4-MT5/cTrader, sicurezza, conti/regole, collegamenti e prima conferma; nessuna operazione automatica o certificazione broker |
 | Implementato per conti e regole | Modifiche concorrenti delle impostazioni | Versione della configurazione, conflitto sulle letture obsolete e ricarica esplicita della bozza; i client API legacy devono inviare expected_version per attivare la protezione |
 | Implementato per impostazioni portabili | Modelli personali | Fino a 20 modelli per utente, con dimensionamento/simboli/filtri; applicazione esplicita alla bozza, conti e mapping esclusi, nessuna attivazione automatica |
-| Report ed export asincrono implementati, da estendere | Reporting e configurazioni avanzate | Filtri fonte/data/stato/conto/regola/simbolo, CSV immediato e privato in background; direzioni/fasce UTC nelle regole; restano risultati economici dai fill broker, gruppi e collaudo carico/storage condiviso |
+| Report ed export asincrono implementati, da estendere | Reporting e configurazioni avanzate | Fonti paper/terminals/ctrader/netting separate, azioni pending cTrader, filtri e CSV immediato/privato in background; restano risultati economici dai fill broker, gruppi e collaudo carico/storage condiviso |
 | Implementato sui dati locali | Storico contestuale e riepilogo coppia | Accesso ai report da conti/regole con mese UTC e filtri coerenti; limiti e pause visibili nel pannello regola |
 
 ## Piani e pagamenti: requisiti richiesti
@@ -43,8 +43,14 @@ Questa lista descrive lo stato e le evoluzioni previste. Sono implementati il mo
 
 ## Decisioni applicate e lavoro rimanente
 
-- **Conteggio applicato:** ogni apertura su un follower vale un trade. Quota globale per utente; fanout N consuma N aperture. Esito incerto riservato, conferma consumata una volta, rifiuto certo liberato. Chiusure e modifiche non consumano quota; un'apertura parziale confermata vale comunque una sola apertura.
+- **Conteggio applicato:** ogni apertura su un follower vale un trade, anche per una tranche di incremento. Quota globale per utente; fanout N consuma N aperture. Una pending gestita riserva quota al place e la consuma una volta al fill, anche parziale; rifiuto/cancellazione certamente senza fill la libera. Esiti incerti conservano la riserva. Chiusure e modifiche non consumano un'altra apertura.
 - **Periodo applicato:** mese solare UTC per il contatore, distinto dall'addebito mensile Stripe. Una conferma tardiva conserva il mese della prenotazione; cambiare piano non azzera il consumo.
 - **Limite o scadenza:** bloccano nuove aperture non coperte; rimangono possibili chiusure e protezioni. Nessuna tolleranza aggiuntiva per pagamenti non riusciti e nessuna liquidazione automatica. Al downgrade soltanto le prime N regole abilitate possono aprire nuove copie.
 - **Catalogo:** modifiche amministrative valgono per i nuovi checkout; gli abbonamenti esistenti conservano snapshot di prezzo e limiti. Restano da implementare cambi fra due piani paid, prorata e rimborsi automatici. Il portale deve escludere questi cambi.
 - **Provider predisposti:** Stripe Checkout/Customer Portal, PayPal Subscriptions e Gestpay/Axerve First/Next con rinnovo pianificato; tutti inizialmente disattivati e ambienti test/sandbox predefiniti. Nessuna chiamata reale effettuata durante lo sviluppo. Restano collaudo merchant, email di ricevute/fatture e configurazione fiscale/fatture per il mercato di lancio.
+
+## Attivazioni avanzate e lavoro esterno
+
+`CTRADER_COPY_PENDING_ORDERS=false` conserva il default senza nuovi place pending; l'opt-in ammette una pending per follower e non ammette policy economiche o finestre UTC. `TERMINAL_NETTING_ENABLED=false` conserva il default senza nuove allocazioni netting; il follower MT5 richiede anche `EnableNettingFollower=true`, FOK, simbolo esclusivo e SL/TP condivisi immutabili. Quarantena, prove storiche mancanti ed esiti unknown richiedono riconciliazione o verifica operativa, senza nuovi tentativi automatici.
+
+Il relay Go comprende NETCOMMAND a 16 campi e il wake privato server→gateway per il cross cTrader→MT. Il hint non contiene ordini né autorizza una consegna; heartbeat e claim account-scoped restano il recupero. Prima dell'attivazione distribuire migrazioni, web/worker, relay e tutti gli include EA dalla stessa versione, preservando il journal. Test locali e compilazioni non sostituiscono prove demo reali su ciascuna coppia di piattaforme, su reconnect, fill parziali, storico e interferenze manuali. Nessuna capacità o latenza commerciale è dichiarata senza collaudo e misure.

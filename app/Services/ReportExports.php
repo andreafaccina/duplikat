@@ -356,7 +356,7 @@ class ReportExports
     private function filename(ReportExport $export): string
     {
         $filters = $export->filters;
-        if (! in_array($export->source, ['paper', 'terminals', 'ctrader'], true)
+        if (! in_array($export->source, ['paper', 'terminals', 'ctrader', 'netting'], true)
             || preg_match('/^\d{4}-\d{2}-\d{2}$/D', $filters['date_from'] ?? '') !== 1
             || preg_match('/^\d{4}-\d{2}-\d{2}$/D', $filters['date_to'] ?? '') !== 1) {
             return 'duplikat-report.csv';

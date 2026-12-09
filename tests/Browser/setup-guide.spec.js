@@ -93,6 +93,23 @@ test('demo path changes show required verification and administrative pause whil
     expect(calls.methods.every(method => method === 'GET')).toBe(true);
 });
 
+test('a follower-engine path can direct the user to a different master connector without changing the guide source', async ({ page }) => {
+    const calls = await mockGuide(page, (route, source) => {
+        const result = snapshot(source);
+        if (source === 'terminals') result.steps = result.steps.map(step => step.key === 'connection' ? { ...step, status: 'attention', action: 'ctrader', detail_code: 'connection_unavailable' } : step);
+        return route.fulfill({ json: result });
+    });
+    await openGuide(page);
+    await page.getByRole('combobox', { name: 'Percorso della guida', exact: true }).selectOption('terminals');
+    await expect(page.getByText('Il percorso demo segue il motore del follower.', { exact: false })).toBeVisible();
+
+    await page.getByRole('button', { name: 'Apri cTrader demo', exact: true }).click();
+
+    await expect(page.getByRole('heading', { name: 'cTrader demo', exact: true })).toBeVisible();
+    expect(calls.guides).toEqual(['paper', 'terminals']);
+    expect(calls.methods.every(method => method === 'GET')).toBe(true);
+});
+
 test('a failed manual refresh preserves the previous snapshot and does not render private server errors', async ({ page }) => {
     const calls = await mockGuide(page, (route, source, state) => state.guides.length === 1
         ? route.fulfill({ json: snapshot(source) })

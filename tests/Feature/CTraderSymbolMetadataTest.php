@@ -58,6 +58,23 @@ class CTraderSymbolMetadataTest extends TestCase
         $this->assertDatabaseHas('ctrader_symbols', ['id' => $symbol->id, 'digits' => null, 'base_currency' => null, 'quote_currency' => null, 'enabled' => true]);
     }
 
+    public function test_sync_skips_a_non_currency_deposit_asset_before_persisting_an_account(): void
+    {
+        $connection = $this->authenticateConnection();
+        $client = $this->discoveryClient([
+            2112 => ['ctidTraderAccountId' => 100, 'asset' => [['assetId' => 1, 'name' => 'EUR'], ['assetId' => 2, 'name' => 'BITCOIN']]],
+        ]);
+
+        $this->postJson('/api/v1/ctrader/sync')->assertOk()->assertJsonPath('imported', 0)
+            ->assertJsonPath('skipped.0.account_id', '100')->assertJsonPath('skipped.0.reason', 'deposit_currency_unavailable');
+
+        $this->assertDatabaseCount('trading_accounts', 0);
+        $this->assertDatabaseCount('ctrader_symbols', 0);
+        $this->assertNull($connection->fresh()->lease_owner);
+        $client->shouldHaveReceived('request')->times(4);
+        Http::assertNothingSent();
+    }
+
     #[DataProvider('digitsValues')]
     public function test_sync_retains_only_supported_digits(mixed $digits, ?int $expected): void
     {
@@ -104,7 +121,7 @@ class CTraderSymbolMetadataTest extends TestCase
             'duplicate identical asset ID' => [[['assetId' => 1, 'name' => 'EUR'], ['assetId' => 1, 'name' => 'EUR']], 1],
             'duplicate conflicting asset ID' => [[['assetId' => 1, 'name' => 'EUR'], ['assetId' => 1, 'name' => 'GBP']], 1],
             'lowercase asset name' => [[['assetId' => 1, 'name' => 'eur']], 1],
-            'noncurrency asset name' => [[['assetId' => 1, 'name' => 'GOLD']], 1],
+            'malformed asset identifier' => [[['assetId' => 1, 'name' => 'GOLD/USD']], 1],
             'malformed asset reference' => [[['assetId' => 1, 'name' => 'EUR']], []],
         ];
     }

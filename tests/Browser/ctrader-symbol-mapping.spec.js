@@ -109,7 +109,7 @@ test('an alias with missing currency proof cannot be saved even if its name and 
     await page.getByLabel('Simbolo master EURUSD', { exact: true }).selectOption('EURUSD.m');
     await page.getByLabel('Simbolo follower EURUSD', { exact: true }).selectOption('EURUSD.a');
     await expect(page.getByRole('button', { name: 'Salva impostazioni', exact: true })).toBeDisabled();
-    await expect(page.getByText('mancano le valute richieste per gli alias', { exact: false })).toBeVisible();
+    await expect(page.getByText('mancano i dati di identità verificata', { exact: false })).toBeVisible();
     expect(calls.saves).toHaveLength(0);
 });
 

@@ -3,7 +3,7 @@
 ## Obiettivo e perimetro MVP
 Configurazione SaaS Laravel 13 / PHP 8.4+, Vue 3, Bootstrap 5, MySQL 8.4 LTS / InnoDB come destinazione di produzione. SQLite per sviluppo e test. Il motore paper offre simulazione e registro; il nuovo connettore cTrader demo aggiunge OAuth, import e copia delle posizioni tramite API ufficiale JSON. Il form manuale crea sempre conti paper: soltanto OAuth può importare conti cTrader demo. L'ambiente live è escluso. Il collaudo con broker deve ancora essere eseguito: l'utente non ha ancora creato app e conti demo.
 
-MT4 e MT5 dispongono ora di EA nativi demo-only con bridge HTTPS account-scoped, senza SDK Python o DLL. Il pairing crea un conto terminal_pending; una prima snapshot demo verificata lo abilita come terminal_demo. Sono supportate reti MT4↔MT5, MT4↔MT4 e MT5↔MT5, separate da cTrader. Entrambi i sorgenti sono stati compilati con MetaEditor esistente, 0 errori e 0 warning; nessun terminale è stato avviato e nessun ordine broker è stato inviato.
+MT4 e MT5 dispongono di EA nativi demo-only con bridge HTTPS account-scoped, senza SDK Python o DLL. Il pairing crea un conto terminal_pending; uno snapshot demo verificato lo abilita come terminal_demo. Sono supportate coppie native MetaTrader e market cTrader↔MT4/MT5. MT5 e cTrader NETTED sono sorgenti normalizzate; il follower ordinario resta hedged. Un follower NETTED MT5 ha un percorso dedicato disabilitato per default. Compilazioni e test locali non attestano un collegamento broker operativo; non sono stati avviati terminali né inviati ordini broker durante lo sviluppo.
 
 Il coordinatore riceve snapshot completi, recenti e con continuità verificata; pianifica aperture market, riduzioni, chiusure e SL/TP. Quantità in micro-lotti; simboli con nome, contract size e precisione compatibili. Comandi committati prima della risposta HTTP, sequenze monotone, UUID, lease e journal locale esclusivo rendono sicuri replay e riavvii senza retry ciechi. Gli unknown richiedono evidenza dal terminale: un magic coincidente non basta per attribuire una posizione. L'identità stabile segue POSITION_IDENTIFIER su MT5 e una lineage dimostrabile del ticket su MT4; in caso di dubbio si sospende la pianificazione.
 
@@ -17,7 +17,7 @@ Il coordinatore riceve snapshot completi, recenti e con continuità verificata; 
 | Queue crescita | Outbox MySQL → Redis Streams / RabbitMQ | Relay idempotente, retry e DLQ; Kafka soltanto con volumi e retention che lo giustificano |
 | Connettore cTrader | Worker PHP, JSON su WSS | Eventi bufferizzati, OAuth, heartbeat, rate limiter e riconciliazione immediata; .NET/Protobuf possibile evoluzione |
 | Connettore MT4 | EA MQL4 + bridge Windows | Stato terminale e WebRequest; API broker/Manager solo con accordo e diritti verificati |
-| Connettore MT5 | EA MQL5 + relay Go locale | OnTradeTransaction segnala cambiamenti; terminale hedged sempre attivo |
+| Connettore MT5 | EA MQL5 + relay Go locale | OnTradeTransaction segnala cambiamenti; hedging e percorso netting dedicato con proof e FOK |
 | Trasporto MT4/MT5 | Gateway Go SSE + agent Go loopback | Stream persistente fuori da PHP, HTTP asincrono per snapshot, nessuna dipendenza esterna Go |
 | Altre piattaforme | Adapter per capability | Dichiarare supporto a market/pending, hedging/netting, partial fill e modifica SL/TP |
 
@@ -29,13 +29,48 @@ Il coordinatore preserva gli UUID dei comandi queued ancora validi, annulla quel
 
 Il worker mantiene un lease con fencing, autentica i conti demo importati e usa snapshot autorevoli per copia e riconciliazione. I comandi vengono committati prima dell'invio e le chiamate broker avvengono fuori dalle transazioni. Stati principali: submitting → filled/rejected/unknown; gli unknown non vengono reinviati. Label, clientOrderId e storico ordini consentono il recupero; un fill parziale non viene assunto definitivo senza evidenza terminale. Le chiusure e la gestione delle posizioni continuano durante una sospensione delle nuove aperture.
 
-Perimetro demo: market su conti hedged, EURUSD/GBPUSD, sizing con specifiche broker, chiusure complete/parziali e sincronizzazione SL/TP dopo il fill. MT4/MT5 e cTrader supportano alias espliciti della stessa famiglia con valute, contratto e precisione compatibili. cTrader richiede conti della stessa autorizzazione OAuth. Non copia ordini pendenti, posizioni preesistenti/obsolete né incrementi del volume master; non garantisce latenza o rischio monetario. Setup e limiti del collaudo sono nel README.
+Il perimetro demo comprende market nativi e cross-platform, incrementi per tranche, simboli provati dal catalogo e controlli economici opzionali. Due conti cTrader richiedono la stessa autorizzazione OAuth; il follower cTrader NETTED resta escluso. Posizioni preesistenti e aperture obsolete non vengono recuperate. Pending native cTrader e follower NETTED MT5 sono percorsi separati con opt-in, descritti sotto. Nessun percorso dimostra latenza garantita, capacità sotto carico o sicurezza di un futuro ambiente live.
 
 Il mapping MT4/MT5 viene configurato per regola e congelato in target_symbol sulla copia. Simbolo sorgente, riferimento stabile e lato restano parte dell'identità master; un cambiamento inatteso richiede revisione. Reconciliation, SL/TP e riduzioni usano il target salvato anche se la configurazione viene alterata; il controllo API impedisce cambi effettivi con ledger attivi o comandi non risolti. La claim ricontrolla mapping, payload e metadata prima di riservare quota. Queste verifiche usano i dati già acquisiti, senza richieste broker aggiuntive; il relay trasporta il nome esatto senza normalizzarlo. Gli EA autorizzano nuove aperture soltanto sulla propria lista esplicita e lasciano la gestione delle posizioni già copiate indipendente da tale lista.
 
-cTrader riusa lo stesso formato di mapping per regola. L'import acquisisce base/quote dagli asset ID del catalogo account e digits dai dettagli simbolo, senza dedurli dal nome e senza nuove richieste broker. Alias richiedono valute, digits e lot_size coincidenti; la coppia canonica identica mantiene il comportamento legacy, inclusa la conversione del volume fra lot size differenti. La copia congela target_symbol, source_broker_symbol_id, target_broker_symbol_id e source_side. Invio, gestione e riconciliazione verificano identità sorgente/target e unicità del candidato remoto; una prova incoerente mantiene l'esito incerto o richiede revisione. Il recupero legacy del target usa il primo payload di apertura persistito, senza indovinare dal mapping corrente; la prova del nome sorgente usa un confronto PHP esatto indipendente dalla collation SQL. Prima della prenotazione quota, sotto lock proprietario, vengono ricontrollati freschezza, mapping e volume ricalcolato con lot size, minimo, massimo e passo correnti, usando il catalogo locale.
+cTrader riusa il mapping per regola. L'import acquisisce asset base/quotato e digits dal broker, senza dedurli dal nome; gli asset possono avere identificatori alfanumerici fino a 16 caratteri. Alias e strumenti generici richiedono identità, contratto e precisione compatibili. Gli ID nativi restano binding operativi, non prova di equivalenza fra account: l'autorizzazione OAuth non dimostra uno scope broker/server comune, e la documentazione Open API non prova l'unicità globale dei symbolId. Senza coppia di asset distinta e coerente o ISIN compatibile non si abilita un CFD generico. EURUSD/GBPUSD canonici conservano la compatibilità legacy, inclusa la conversione del volume fra lot size differenti. La copia congela target_symbol, source_broker_symbol_id, target_broker_symbol_id e source_side. Invio e riconciliazione verificano questi binding e l'unicità del candidato remoto. Il recupero legacy usa il primo payload di apertura; i nomi si confrontano con PHP === anche su collation SQL non sensibili alle maiuscole. Freschezza, mapping e volume vengono ricontrollati sotto owner lock prima della quota.
 
-Node/TypeScript è una valida alternativa per gateway JSON/WebSocket; Go per un router ad alto throughput. Nessuno dei due elimina i vincoli dei terminali MetaTrader. Preferenza C# per cTrader grazie all'SDK ufficiale; nessun microservizio aggiuntivo per la sola configurazione.
+Node/TypeScript resta un'alternativa per gateway JSON/WebSocket e l'SDK C# ufficiale per un eventuale gateway cTrader separato. Nessuno elimina i vincoli dei terminali MetaTrader. La versione attuale riusa il worker PHP e il relay Go senza un microservizio per la sola configurazione.
+
+## Perimetro avanzato
+
+`MasterSources` rende disponibili snapshot canonici locali nei due sensi cTrader↔MetaTrader. Le conversioni delle quantità richiedono rappresentabilità esatta: un valore nativo non rappresentabile non viene troncato per fabbricare una sorgente valida. `PositionSlices` conserva identità e volume delle tranche per conto/posizione: ogni incremento ammesso apre una copia con quota propria; le riduzioni sono LIFO e una inversione netting ritira prima il lato precedente. Dopo gap o snapshot obsoleti, l'orario persistito impedisce di presentare un incremento vecchio come un nuovo trade.
+
+La selezione di massimo 10 strumenti è condivisa da regole, modelli e anteprima. `symbol-mappings` pubblica coppie esplicite `compatible_pairs`: coppia di asset broker distinta ed esatta, oppure ISIN e scadenza compatibili, insieme a contratto e precisione. MT5 pubblica l'ISIN se disponibile; MT4 non lo sintetizza. Il solo nome non prova un CFD non Forex. La compatibilità legacy senza metadata è limitata ai due simboli standard EURUSD/GBPUSD.
+
+`EconomicRisk` applica policy e soglie solo alle nuove aperture, con dati broker verificati e recenti. `equity_proportional` richiede la stessa valuta dei due conti e scala il rapporto equity; non effettua conversioni FX. `risk_percent` dimensiona dal budget di equity e dalla perdita stimata allo SL; `max_trade_risk` confronta la stessa stima con un tetto in valuta follower. Tick size, valore della perdita e bid/ask devono essere verificati: modelli lineari supportati MT5 e Forex MT4; follower cTrader senza queste prove restituiscono indisponibilità. Margine libero, livello di margine e perdita flottante sono soglie sullo snapshot corrente, senza previsione del margine dopo il nuovo ordine. La stima SL esclude commissioni, swap, gap e slippage e non garantisce la perdita massima. Lotto fisso e policy economica sono incompatibili; la sola anteprima resta un esempio statico di volume.
+
+`PendingOrderCopier` replica soltanto LIMIT/STOP GTC/GTD fra due cTrader hedged nativi, con `CTRADER_COPY_PENDING_ORDERS=false` per default. Un intento accettato occupa il follower e mantiene la prenotazione; niente nuove pending con policy economiche o finestre UTC. Place/amend/cancel usano comandi persistiti prima della chiamata esterna. Esiti incerti non si reinviano: ID, label, clientOrderId e storico devono provare il risultato. Il fill consuma una sola quota; una cancellazione certamente senza fill la libera. Al completamento viene legato il primo riferimento raw della posizione master alla copia già predisposta, evitando una seconda apertura market. Fill parziali cancellano il residuo non verificato; l'handoff conserva i rapporti originari per consentire riduzioni successive. Una posizione follower eseguita prima di una cancellazione master provata passa al normale percorso di chiusura. Un fill storico senza posizione locale verificabile rimane da riconciliare/revisionare, senza dedurne una chiusura. Il flag disattivato blocca nuovi place ma non abbandona le pending persistite.
+
+`NettingCoordinator`, `NettingProof` e `NettingDelivery` isolano il follower NETTED MT5 dal ledger hedging. Occorrono `TERMINAL_NETTING_ENABLED=true`, EA con `EnableNettingFollower=true`, FOK e proprietà esclusiva del simbolo, senza posizione manuale o pending estranea. Allocazioni per tranche ricostruiscono una sola posizione netta con SL/TP iniziali condivisi immutabili; non è disponibile un amend delle protezioni. Le modifiche successive dello SL/TP master non vengono replicate e da sole non mettono in quarantena il follower; nuove allocazioni con lato/protezioni differenti sono rifiutate. Cambiare le protezioni follower rispetto al ledger, alterare lo storico o introdurre operazioni manuali impone quarantena. Storico completo, identità, contenuto dei deal e posizione corrente devono concordare; prove insufficienti bloccano la gestione. Una ricevuta da sola non prova un fill, e unknown non autorizza una seconda consegna. L'opt-in riguarda il follower: leggere un master NETTED non richiede questo flag.
+
+Il percorso è snapshot → identità/specifiche → tranche → rischio e quota → intento durevole → broker → riconciliazione. Le chiamate broker avvengono fuori dalle transazioni proprietario. Il wake privato dopo commit trasporta soltanto scope e link al gateway; la claim account-scoped resta l'unica consegna autorizzata. Go accetta sia `COMMAND` a 12 campi sia `NETCOMMAND` a 16 campi, con digest storico e precondizioni netting. In assenza del hint o con gateway non disponibile, heartbeat e riconciliazione periodica restano il recupero.
+
+### Persistenza aggiunta
+
+Le tabelle restano nello stesso MySQL/InnoDB del ledger, con FK e identificativi persistenti. I riferimenti non vanno cancellati per forzare retry o rollback.
+
+| Tabella | Stato e chiavi rilevanti |
+|---|---|
+| `broker_position_snapshots` | PK/FK `trading_account_id`, FK connessione cTrader, JSON posizioni e `observed_at` per la sorgente cross. |
+| `master_position_states` | PK `id`, UNIQUE `(trading_account_id, position_ref)`, indice `(trading_account_id, active)`; JSON identità, sequenza e tranche. |
+| `ctrader_pending_orders` | PK `id`; FK utente/regola/copia/comando place/follower; UNIQUE copia, comando place, `(copy_rule_id, source_order_id)` e `(follower_account_id, target_order_id)`; indice `(user_id, status)`. |
+| `terminal_netting_ledgers` | PK `id`, FK utente/link/regola; UNIQUE `(terminal_link_id, symbol)` e magic; stato e prove dell'unica posizione posseduta. |
+| `terminal_netting_allocations` | PK `id`, FK ledger/copia; UNIQUE `terminal_copy_id`; volumi iniziali e residui della tranche. |
+| `terminal_netting_commands` | PK `id`, UUID comando UNIQUE, FK utente/link/ledger/copia; indici `(terminal_link_id, status)`, `(terminal_netting_ledger_id, status)` e `(user_id, created_at, id)`. |
+
+`trading_accounts` aggiunge `risk_limits` e `economic_snapshot` JSON nullable; `copy_rules` e `copy_rule_templates` aggiungono `risk_policy`. Gli snapshot terminale includono `source_positions` e `netting_proof`; il riferimento master cTrader arriva a 80 caratteri per le identità cross/tranche e gli asset base/quote a 16. Nessun client può inviare uno snapshot economico come configurazione fidata.
+
+### API e consultazione
+
+Le route v1 esistenti mantengono autenticazione, CSRF, ownership e versioni: conti accettano `risk_limits`, regole/modelli `risk_policy`, `symbols` arriva a 10 e `symbol_mappings` usa chiavi generiche. `GET /api/v1/symbol-mappings` restituisce le coppie provate; `POST /api/v1/rule-volume-preview` calcola anche esempi cross usando soltanto specifiche locali. Il campo `economic_snapshot` è di sola lettura. Non sono introdotti endpoint pubblici per inviare pending o comandi netting: i connettori osservano le regole autorizzate.
+
+Report, CSV immediato ed export privato accettano anche `source=netting`, con stati queued/dispatched/unknown/filled/rejected/cancelled e volumi in lotti. Ogni fonte mantiene il proprio ledger e cursore, senza union fra origini. Il report cTrader comprende `pending_amend` e `pending_cancel`; la cancellazione non inventa un volume. La consultazione non riconcilia né reinvia ordini.
 
 ## Topologia
 ```mermaid
@@ -53,11 +88,17 @@ flowchart LR
   L --> G[Gateway Go / HTTPS uploads]
   G --> A[Bearer ingress / terminal coordinator]
   G -->|SSE persistente| L
-  L -->|Comando / journal| M
+  L -->|COMMAND 12 / NETCOMMAND 16 + journal| M
   A --> DB
   A -->|Claim committata| G
   C --> B[Broker]
   M --> B
+  C --> S[MasterSources + PositionSlices]
+  A --> S
+  S --> DB
+  S -->|Sorgente cross verificata| C
+  S -->|Sorgente cross verificata| A
+  C -.->|Hint privato dopo commit| G
   C --> R[Reconciliation / execution reports]
   A --> R
   R --> DB
@@ -84,7 +125,7 @@ Il monitoraggio è una lettura tenant-scoped separata dall'esecuzione: rileva he
 
 Alla nuova attivazione, `OperationalAlertDelivery` accoda al massimo un job logico per generazione sotto lock alert, solo per email verificata, consenso, soglia e gate server attivi. Job cifrato notifications e email_queued_at committano nella stessa connessione database, senza invii remoti durante la transazione. Prima dell'invio il worker rilegge destinatario e condizioni e scarta avvisi rientrati, superati o scaduti. La mail non contiene payload broker e il link richiede login/MFA. Una perdita dell'ack SMTP può produrre duplicati: la deduplicazione dell'accodamento non equivale a consegna esattamente una volta. Il recupero dei trade resta estraneo alle notifiche.
 
-Sizing MVP: rapporto fisso in basis points, arrotondato verso il basso allo step del follower. Ammessi solo simboli espliciti EURUSD/GBPUSD con medesima specifica paper e conti EUR. Limiti per ordine e esposizione aggregata in micro-lotti. Non è sizing monetario del rischio: non include prezzo, SL, conversione FX, margine, drawdown o slippage. Mapping simboli, contract size, specifiche aggiornate e sizing per rischio richiedono dati broker prima del live.
+Il sizing base usa rapporto in basis points o lotto fisso, con floor allo step follower e limiti per ordine/esposizione. Il paper accetta simboli logici generici e non inventa dati economici broker. I modi economici descritti sopra si aggiungono ai controlli base soltanto quando le prove richieste sono presenti; dati assenti o valuta diversa non autorizzano un fallback silenzioso al semplice moltiplicatore.
 
 ## Sicurezza e produzione
 
@@ -142,7 +183,7 @@ Milioni di utenti registrati non equivalgono a milioni di conti attivi. Misurare
 1. Validare il MVP paper, test su MySQL, threat model, backup, osservabilità e load test.
 2. cTrader demo end-to-end con OAuth, refresh concorrente protetto, reconnect, heartbeat, rate limit e reconciliation.
 3. MT5 e MT4 su VPS Windows con agent supervisionati, distribuzione firmata e telemetria.
-4. Supporto SL/TP, partial close, netting/hedging, specifiche broker, rischio monetario e test di failure injection.
+4. Collaudare e ampliare il perimetro demo già implementato di SL/TP, chiusure parziali, tranche, pending e netting dedicati, mapping e controlli economici; estendere failure injection, dati monetari cTrader e margine dopo ordine prima del live.
 5. Revisione dei requisiti contrattuali e normativi applicabili al mercato di lancio con consulenti; non presumere che la sola natura tecnica escluda obblighi.
 
 ## Fonti ufficiali verificate il 1 dicembre 2026

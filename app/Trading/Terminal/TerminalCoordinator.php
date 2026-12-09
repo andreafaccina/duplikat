@@ -7,8 +7,12 @@ use App\Models\CopyRule;
 use App\Models\TerminalCommand;
 use App\Models\TerminalCopy;
 use App\Models\TerminalLink;
+use App\Models\TradingAccount;
 use App\Models\User;
 use App\Services\Billing\Entitlements;
+use App\Trading\EconomicRisk;
+use App\Trading\EconomicSnapshot;
+use App\Trading\MasterSources;
 use App\Trading\OpeningPolicy;
 use App\Trading\PositionLimit;
 use App\Trading\SymbolExposureLimit;
@@ -21,7 +25,7 @@ class TerminalCoordinator
 {
     public function __construct(private Entitlements $entitlements, private TerminalSymbolMapping $mapping, private OpeningPolicy $openingPolicy,
         private PositionLimit $positionLimit, private TerminalPositionLimit $positionCount, private SymbolExposureLimit $symbolExposureLimit,
-        private TerminalSymbolExposure $symbolExposure, private VolumeSizer $volumeSizer) {}
+        private TerminalSymbolExposure $symbolExposure, private VolumeSizer $volumeSizer, private MasterSources $masterSources) {}
 
     /** @var list<int> */
     private array $plannedCommands = [];
@@ -70,17 +74,26 @@ class TerminalCoordinator
         }
         $owner = User::findOrFail($userId);
         $paused = $owner->copy_paused || $owner->admin_copy_paused;
-        foreach (CopyRule::where('user_id', $userId)->whereIn('master_account_id', $links->keys())->whereIn('follower_account_id', $links->keys())->orderBy('id')->get() as $rule) {
-            $master = $links[$rule->master_account_id];
+        foreach (CopyRule::where('user_id', $userId)->whereIn('follower_account_id', $links->keys())->orderBy('id')->get() as $rule) {
+            $masterAccount = TradingAccount::where('user_id', $userId)->find($rule->master_account_id);
+            $master = $masterAccount ? $this->masterSources->terminal($masterAccount) : null;
             $follower = $links[$rule->follower_account_id];
-            if (! $this->fresh($master) || ! $this->fresh($follower) || ! $follower->snapshot->account_state['trade_allowed']) {
+            if ($master === null || ! $this->fresh($follower) || ! $follower->snapshot->account_state['trade_allowed']) {
                 continue;
             }
-            $sources = collect($master->snapshot->positions)->keyBy('position_ref');
+            $sources = collect($master['positions'])->keyBy('position_ref');
+            $retiringSymbols = [];
             foreach (TerminalCopy::where('copy_rule_id', $rule->id)->whereNotNull('follower_ticket')->whereNotIn('status', ['closed', 'externally_closed'])->get() as $copy) {
                 $this->manage($rule, $copy, $sources->get($copy->source_position_ref), $follower);
+                if ($masterAccount->account_type === 'NETTED' && ! $sources->has($copy->source_position_ref) && $copy->follower_volume_micros > 0
+                    && ! in_array($copy->status, ['closed', 'externally_closed'], true)) {
+                    $retiringSymbols[] = $copy->symbol;
+                }
             }
             foreach ($sources as $ref => $source) {
+                if (in_array($source['symbol'], $retiringSymbols, true)) {
+                    continue;
+                }
                 $pair = $this->mapping->forSource($rule, $source['symbol']);
                 $copy = TerminalCopy::firstOrCreate(['copy_rule_id' => $rule->id, 'source_position_ref' => (string) $ref], [
                     'user_id' => $userId, 'symbol' => $source['symbol'], 'target_symbol' => $pair['follower'] ?? $source['symbol'],
@@ -95,7 +108,7 @@ class TerminalCoordinator
                     continue;
                 }
                 $reason = $paused ? ($owner->admin_copy_paused ? 'admin_copy_pause' : 'global_pause') : (! $rule->enabled ? 'rule_disabled' : null);
-                if ($master->account->status !== 'active' || $follower->account->status !== 'active') {
+                if ($masterAccount->status !== 'active' || $follower->account->status !== 'active') {
                     $reason = 'account_paused';
                 }
                 if (! $pair) {
@@ -106,7 +119,7 @@ class TerminalCoordinator
                 if ($source['opened_at'] < max($rule->created_at->getTimestampMs(), now()->subSeconds(30)->getTimestampMs()) || $source['opened_at'] > now()->addSeconds(5)->getTimestampMs()) {
                     $reason = 'stale_or_preexisting_position';
                 }
-                $sourceSpec = collect($master->snapshot->symbols)->firstWhere('name', $source['symbol']);
+                $sourceSpec = collect($master['symbols'])->firstWhere('name', $source['symbol']);
                 $targetSpec = collect($follower->snapshot->symbols)->firstWhere('name', $this->mapping->target($copy));
                 if ($pair && (! $sourceSpec || ! $targetSpec || ! $this->mapping->compatible($sourceSpec, $targetSpec, $pair['canonical'], $source['symbol'], $this->mapping->target($copy)))) {
                     $reason = 'symbol_specification_mismatch';
@@ -119,13 +132,21 @@ class TerminalCoordinator
 
                     continue;
                 }
-                $volume = $this->volumeSizer->microLots((int) $source['volume_micros'], (int) $rule->multiplier_bps,
-                    $rule->fixed_volume_micros, (int) $targetSpec['lot_step_micros'])['rounded']->toInt();
-                if ($volume < $targetSpec['min_lot_micros'] || $volume > $targetSpec['max_lot_micros'] || $volume > $follower->account->max_order_micros) {
+                $sized = app(EconomicRisk::class)->opening($rule, $masterAccount, $follower->account, (int) $source['volume_micros'],
+                    1000000, 1000000, (int) $targetSpec['lot_step_micros'],
+                    app(EconomicSnapshot::class)->terminalInstrument($targetSpec, $follower->snapshot->observed_at), $source['side'], $source['stop_loss']);
+                if ($sized['reason']) {
+                    $this->ignore($copy, $sized['reason']);
+
+                    continue;
+                }
+                $volume = $sized['rounded'];
+                if ($volume->isLessThan($targetSpec['min_lot_micros']) || $volume->isGreaterThan($targetSpec['max_lot_micros']) || $volume->isGreaterThan($follower->account->max_order_micros)) {
                     $this->ignore($copy, 'volume_limit');
 
                     continue;
                 }
+                $volume = $volume->toInt();
                 if (TerminalCommand::where('terminal_link_id', $follower->id)->where('status', 'unknown')->exists()) {
                     continue;
                 }
@@ -146,11 +167,15 @@ class TerminalCoordinator
                 $copy->update(['source_initial_volume_micros' => $source['volume_micros']]);
                 $this->queue($copy, $follower, 'open', $volume, ['symbol' => $this->mapping->target($copy), 'side' => $source['side'], 'ticket' => '0',
                     'stop_loss' => $source['stop_loss'], 'take_profit' => $source['take_profit'], 'magic' => 0,
-                    'sizing' => ['fixed_volume_micros' => $rule->fixed_volume_micros, 'multiplier_bps' => $rule->fixed_volume_micros === null ? (int) $rule->multiplier_bps : null]]);
+                    'sizing' => ['fixed_volume_micros' => $rule->fixed_volume_micros, 'multiplier_bps' => $rule->fixed_volume_micros === null ? (int) $rule->multiplier_bps : null,
+                        ...($rule->risk_policy === null ? [] : ['risk_policy' => $rule->risk_policy])]]);
             }
         }
         TerminalCommand::where('user_id', $userId)->where('status', 'queued')->whereNotIn('id', $this->plannedCommands)
             ->update(['status' => 'cancelled', 'finished_at' => now()]);
+        if ($links->contains(fn (TerminalLink $link): bool => $link->platform === 'mt5' && $link->account->account_type === 'NETTED')) {
+            app(NettingCoordinator::class)->reconcile($userId);
+        }
     }
 
     private function manage(CopyRule $rule, TerminalCopy $copy, ?array $source, TerminalLink $follower): void
@@ -304,7 +329,7 @@ class TerminalCoordinator
 
     private function fresh(?TerminalLink $link): bool
     {
-        return $link && $link->status === 'online' && $link->account->mode === 'terminal_demo' && $link->last_seen_at?->gt(now()->subSeconds(15))
+        return $link && $link->status === 'online' && $link->account->mode === 'terminal_demo' && $link->account->account_type !== 'NETTED' && $link->last_seen_at?->gt(now()->subSeconds(15))
             && $link->snapshot && $link->snapshot->continuity_ok && $link->snapshot->observed_at->gt(now()->subSeconds(30)) && $link->snapshot->account_state['connected'];
     }
 

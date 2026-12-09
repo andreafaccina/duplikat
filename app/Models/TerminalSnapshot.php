@@ -13,8 +13,10 @@ class TerminalSnapshot extends Model
 
     protected $guarded = ['id'];
 
+    protected $hidden = ['netting_proof'];
+
     protected function casts(): array
     {
-        return ['account_state' => 'array', 'symbols' => 'array', 'positions' => 'array', 'continuity_ok' => 'boolean', 'observed_at' => 'immutable_datetime'];
+        return ['account_state' => 'array', 'symbols' => 'array', 'positions' => 'array', 'source_positions' => 'array', 'netting_proof' => 'array', 'continuity_ok' => 'boolean', 'observed_at' => 'immutable_datetime'];
     }
 }

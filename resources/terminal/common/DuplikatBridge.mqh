@@ -15,6 +15,11 @@ struct BridgeCommand
    int magic;
    long issued_at;
    long expires_at;
+   bool netting;
+   string position_ref;
+   long before_volume_micros;
+   long history_from_ms;
+   string history_digest;
 };
 
 struct BridgeReceipt
@@ -130,7 +135,7 @@ bool BridgeDecimal(const string value)
 bool BridgeSupportedSymbol(const string symbol)
 {
    int length=StringLen(symbol);
-   if(length<6 || length>40 || (StringSubstr(symbol,0,6)!="EURUSD" && StringSubstr(symbol,0,6)!="GBPUSD")) return false;
+   if(length<1 || length>40) return false;
    for(int index=0;index<length;index++)
    {
       ushort character=StringGetCharacter(symbol,index);
@@ -167,12 +172,34 @@ bool BridgeConfiguredSymbol(const string symbol)
    return false;
 }
 
-bool BridgeSymbolCurrenciesMatch(const string symbol)
+string BridgeAssetJson(const string asset)
 {
-   if(!BridgeSupportedSymbol(symbol)) return false;
-   string base=SymbolInfoString(symbol,SYMBOL_CURRENCY_BASE);
-   string quote=SymbolInfoString(symbol,SYMBOL_CURRENCY_PROFIT);
-   return base==StringSubstr(symbol,0,3) && quote=="USD";
+   int length=StringLen(asset);
+   if(length<1 || length>16) return "null";
+   for(int index=0;index<length;index++)
+   {
+      ushort character=StringGetCharacter(asset,index);
+      if(!((character>=65 && character<=90) || (index>0 && character>=48 && character<=57))) return "null";
+   }
+   return BridgeJsonString(asset);
+}
+
+string BridgeIsinJson(const string isin)
+{
+   if(StringLen(isin)!=12) return "null";
+   for(int index=0;index<12;index++)
+   {
+      ushort character=StringGetCharacter(isin,index);
+      if(index<2 && (character<65 || character>90)) return "null";
+      if(index==11 && (character<48 || character>57)) return "null";
+      if(!((character>=65 && character<=90) || (character>=48 && character<=57))) return "null";
+   }
+   return BridgeJsonString(isin);
+}
+
+string BridgeExpirationJson(const long expiration)
+{
+   return expiration>0 ? IntegerToString(expiration*1000) : "null";
 }
 
 string BridgeCurrencyJson(const string currency)
@@ -325,7 +352,9 @@ bool BridgeInitialize(string baseUrl,const string token,const bool allowLocalHtt
 bool BridgeParseCommand(const string line,BridgeCommand &command)
 {
    string fields[];
-   if(StringSplit(line,'|',fields)!=12 || fields[0]!="COMMAND" || !BridgeUuid(fields[1])) return false;
+   int count=StringSplit(line,'|',fields);
+   bool netting=count==16 && fields[0]=="NETCOMMAND";
+   if((!netting && (count!=12 || fields[0]!="COMMAND")) || !BridgeUuid(fields[1])) return false;
    if(fields[2]!="open" && fields[2]!="close" && fields[2]!="amend") return false;
    if(!BridgeSupportedSymbol(fields[3])) return false;
    if(fields[4]!="buy" && fields[4]!="sell") return false;
@@ -336,12 +365,28 @@ bool BridgeParseCommand(const string line,BridgeCommand &command)
    long issued=StringToInteger(fields[10]);
    long expires=StringToInteger(fields[11]);
    if(volume>100000000 || magic<1 || magic>2147483647 || (fields[2]!="amend" && volume<1)) return false;
-   if(fields[2]=="open" && fields[6]!="0") return false;
+   if(netting)
+   {
+      if(fields[2]=="amend" || !BridgeDigits(fields[12]) || !BridgeDigits(fields[13]) || !BridgeDigits(fields[14]) || StringLen(fields[15])!=64) return false;
+      for(int index=0;index<64;index++)
+      {
+         ushort character=StringGetCharacter(fields[15],index);
+         if(!((character>='0' && character<='9') || (character>='a' && character<='f'))) return false;
+      }
+      command.position_ref=fields[12]; command.before_volume_micros=StringToInteger(fields[13]);
+      command.history_from_ms=StringToInteger(fields[14]); command.history_digest=fields[15];
+      if(command.before_volume_micros<0 || command.before_volume_micros>1000000000000 || command.history_from_ms<1) return false;
+      if(command.before_volume_micros==0 && (fields[6]!="0" || fields[12]!="0" || fields[2]!="open")) return false;
+      if(command.before_volume_micros>0 && (StringToInteger(fields[6])<1 || StringToInteger(fields[12])<1)) return false;
+      if(fields[2]=="close" && command.before_volume_micros<volume) return false;
+   }
+   else if(fields[2]=="open" && fields[6]!="0") return false;
    if(fields[2]!="open" && StringToInteger(fields[6])<1) return false;
-   if(issued<1 || expires<=issued || expires-issued>60000) return false;
+   if(issued<1 || expires<=issued || expires-issued>(netting ? 30000 : 60000)) return false;
    command.id=fields[1]; command.kind=fields[2]; command.symbol=fields[3]; command.side=fields[4];
    command.volume_micros=volume; command.ticket=fields[6]; command.stop_loss=StringToDouble(fields[7]); command.take_profit=StringToDouble(fields[8]);
    command.magic=(int)magic; command.issued_at=issued; command.expires_at=expires;
+   command.netting=netting;
    return true;
 }
 

@@ -25,6 +25,7 @@ class ExecutionReports
             'paper' => ['pending', 'simulated', 'rejected', 'failed'],
             'terminals' => ['queued', 'dispatched', 'unknown', 'filled', 'rejected', 'retry_requested', 'superseded'],
             'ctrader' => ['prepared', 'submitting', 'submitted', 'accepted', 'partially_filled', 'unknown', 'filled', 'rejected', 'retry_requested', 'superseded'],
+            'netting' => ['queued', 'dispatched', 'unknown', 'filled', 'rejected', 'cancelled'],
             default => [],
         };
     }
@@ -108,7 +109,7 @@ class ExecutionReports
     private function table(string $source): string
     {
         return match ($source) {
-            'paper' => 'copy_executions', 'terminals' => 'terminal_commands', 'ctrader' => 'ctrader_commands',
+            'paper' => 'copy_executions', 'terminals' => 'terminal_commands', 'ctrader' => 'ctrader_commands', 'netting' => 'terminal_netting_commands',
         };
     }
 
@@ -125,14 +126,15 @@ class ExecutionReports
                 ->whereIn('event.kind', ['open', 'close'])
                 ->select('event.kind as action', 'event.symbol as source_symbol', 'event.symbol as target_symbol', 'event.side as side', 'ledger.volume_micros as raw_volume');
         } else {
-            $copyTable = $source === 'terminals' ? 'terminal_copies' : 'ctrader_copies';
-            $copyKey = $source === 'terminals' ? 'ledger.terminal_copy_id' : 'ledger.ctrader_copy_id';
+            $terminal = in_array($source, ['terminals', 'netting'], true);
+            $copyTable = $terminal ? 'terminal_copies' : 'ctrader_copies';
+            $copyKey = $terminal ? 'ledger.terminal_copy_id' : 'ledger.ctrader_copy_id';
             $query->join($copyTable.' as copy', 'copy.id', '=', $copyKey)
                 ->join('copy_rules as rule', 'rule.id', '=', 'copy.copy_rule_id')
-                ->where('copy.user_id', $userId)->whereIn('ledger.kind', ['open', 'close', 'amend'])
+                ->where('copy.user_id', $userId)->whereIn('ledger.kind', $source === 'ctrader' ? ['open', 'close', 'amend', 'pending_amend', 'pending_cancel'] : ($source === 'netting' ? ['open', 'close'] : ['open', 'close', 'amend']))
                 ->select('ledger.kind as action', 'copy.symbol as source_symbol')
                 ->selectRaw('COALESCE(copy.target_symbol, copy.symbol) as target_symbol');
-            if ($source === 'terminals') {
+            if ($terminal) {
                 $query->addSelect('copy.side as side', 'ledger.requested_volume_micros as raw_volume');
             } else {
                 $query->selectRaw("CASE copy.source_side WHEN 1 THEN 'buy' WHEN 2 THEN 'sell' ELSE NULL END as side")
@@ -168,7 +170,8 @@ class ExecutionReports
     private function row(stdClass $row, string $source): array
     {
         $volume = $row->raw_volume;
-        if ($row->action === 'amend' || $volume === null || ($source === 'paper' && (string) $volume === '0')) {
+        if (in_array($row->action, ['amend', 'pending_cancel'], true) || $volume === null
+            || (($source === 'paper' || $row->action === 'pending_amend') && (string) $volume === '0')) {
             $volume = null;
         } else {
             $volume = (string) BigDecimal::ofUnscaledValue((string) $volume, $source === 'ctrader' ? 2 : 6);

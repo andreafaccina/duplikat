@@ -11,9 +11,14 @@ use App\Models\CTraderSymbol;
 use App\Models\TradingAccount;
 use App\Models\User;
 use App\Services\Billing\Entitlements;
+use App\Trading\EconomicRisk;
+use App\Trading\MasterSources;
 use App\Trading\OpeningPolicy;
 use App\Trading\PositionLimit;
+use App\Trading\PositionSlices;
 use App\Trading\SymbolExposureLimit;
+use App\Trading\Terminal\TerminalCoordinator;
+use App\Trading\Terminal\TerminalWake;
 use App\Trading\VolumeSizer;
 use Brick\Math\BigInteger;
 use Illuminate\Support\Facades\DB;
@@ -24,7 +29,8 @@ use Throwable;
 class DemoCopier
 {
     public function __construct(private ConnectionLease $leases, private Entitlements $entitlements, private CTraderSymbolMapping $mapping, private OpeningPolicy $openingPolicy,
-        private PositionLimit $positionLimit, private CTraderPositionLimit $positionCount, private SymbolExposureLimit $symbolExposureLimit, private VolumeSizer $volumeSizer) {}
+        private PositionLimit $positionLimit, private CTraderPositionLimit $positionCount, private SymbolExposureLimit $symbolExposureLimit, private VolumeSizer $volumeSizer,
+        private MasterSources $masterSources) {}
 
     /** Authoritative snapshots, not replayed old execution events, drive the copier. */
     public function cycle(CTraderConnection $connection, DemoClientContract $client, string $token, string $leaseOwner): void
@@ -32,7 +38,11 @@ class DemoCopier
         $accounts = TradingAccount::where('user_id', $connection->user_id)->where('ctrader_connection_id', $connection->id)
             ->where('mode', 'ctrader_demo')->get()->keyBy('id');
         $snapshots = [];
+        $orders = [];
+        $sourceSnapshots = [];
         $pendingPositionIds = [];
+        $economicAccountIds = CopyRule::where('user_id', $connection->user_id)->whereNotNull('risk_policy')->get(['master_account_id', 'follower_account_id'])
+            ->flatMap(fn ($rule): array => [$rule->master_account_id, $rule->follower_account_id])->unique()->all();
         foreach ($accounts as $account) {
             $this->leases->renew($connection->id, $leaseOwner);
             $client->request(2102, ['ctidTraderAccountId' => (int) $account->broker_account_id, 'accessToken' => $token], 2103);
@@ -41,29 +51,77 @@ class DemoCopier
                 throw new RuntimeException('ctrader_account_response_mismatch');
             }
             $snapshots[$account->id] = collect($result['position'] ?? [])->keyBy(fn (array $position): string => (string) $position['positionId'])->all();
+            $orders[$account->id] = $result['order'] ?? [];
+            if ($account->risk_limits !== null || in_array($account->id, $economicAccountIds, true)) {
+                app(EconomicSnapshotRefresh::class)->refresh($account, $client, $snapshots[$account->id]);
+                $this->leases->renew($connection->id, $leaseOwner);
+            }
             $pendingPositionIds[$account->id] = collect($result['order'] ?? [])->pluck('positionId')->filter()->map('strval')->all();
+            $sourceSnapshots[$account->id] = DB::transaction(function () use ($account, $snapshots, $pendingPositionIds, $connection, $leaseOwner): ?array {
+                DB::table('users')->where('id', $connection->user_id)->lockForUpdate()->first();
+                $current = CTraderConnection::whereKey($connection->id)->lockForUpdate()->firstOrFail();
+                if ($current->lease_owner !== $leaseOwner || ! $current->lease_expires_at?->isFuture() || $current->status === 'revoked') {
+                    throw new RuntimeException('ctrader_worker_lease_lost');
+                }
+                if ($pendingPositionIds[$account->id] !== []) {
+                    return null;
+                }
+                $expanded = app(PositionSlices::class)->expand($account->id, array_values($snapshots[$account->id]), true);
+                $this->masterSources->publish($account, $expanded);
+
+                return collect($expanded)->keyBy(fn (array $position): string => (string) $position['positionId'])->all();
+            }, 3);
         }
 
         $this->reconcileUncertain($connection, $snapshots, $client, $leaseOwner);
-        $rules = CopyRule::where('user_id', $connection->user_id)->whereIn('master_account_id', $accounts->keys())
-            ->whereIn('follower_account_id', $accounts->keys())->orderBy('id')->get();
+        $blockedMasters = app(PendingOrderCopier::class)->cycle($connection, $accounts, $snapshots, $orders, $client, $leaseOwner);
+        $rules = CopyRule::where('user_id', $connection->user_id)->whereIn('follower_account_id', $accounts->keys())->orderBy('id')->get();
         foreach ($rules as $rule) {
-            $master = $accounts[$rule->master_account_id];
+            $master = TradingAccount::where('user_id', $connection->user_id)->find($rule->master_account_id);
             $follower = $accounts[$rule->follower_account_id];
-            $sources = $snapshots[$master->id];
+            $sources = $master && $master->mode === 'terminal_demo' ? $this->masterSources->cTraderPositions($master) : ($sourceSnapshots[$master?->id] ?? null);
+            if ($sources === null) {
+                continue;
+            }
+            $managed = [];
+            $retiringSymbols = [];
+            foreach (CTraderCopy::where('copy_rule_id', $rule->id)->whereNotNull('follower_position_id')->whereNotIn('status', ['closed', 'externally_closed'])->get() as $copy) {
+                if (! str_starts_with($copy->master_position_id, 'order-')) {
+                    $this->follow($connection, $rule, $follower, $copy, $sources[$copy->master_position_id] ?? null, $snapshots[$follower->id], $client, $leaseOwner);
+                    $managed[] = $copy->id;
+                    if ($master->account_type === 'NETTED' && ! isset($sources[$copy->master_position_id]) && $copy->follower_volume > 0
+                        && ! in_array($copy->status, ['closed', 'externally_closed'], true)) {
+                        $retiringSymbols[] = $copy->source_broker_symbol_id;
+                    }
+                }
+            }
             foreach ($sources as $positionId => $source) {
                 $observed = CTraderCopy::where('copy_rule_id', $rule->id)->where('master_position_id', (string) $positionId)->first();
                 if (! $observed || ($observed->status === 'observing' && ! CTraderCommand::where('ctrader_copy_id', $observed->id)->exists())) {
-                    if (in_array((string) $positionId, $pendingPositionIds[$master->id], true)) {
+                    if (in_array(null, $retiringSymbols, true) || in_array((string) ($source['tradeData']['symbolId'] ?? ''), $retiringSymbols, true)) {
+                        continue;
+                    }
+                    if (in_array($master->id, $blockedMasters, true)) {
+                        continue;
+                    }
+                    if (in_array((string) $positionId, $pendingPositionIds[$master->id] ?? [], true)) {
                         continue;
                     }
                     $this->observe($connection, $rule, $master, $follower, $source, $snapshots[$follower->id], $client, $leaseOwner, $observed);
                 }
             }
             foreach (CTraderCopy::where('copy_rule_id', $rule->id)->whereNotNull('follower_position_id')->whereNotIn('status', ['closed', 'externally_closed'])->get() as $copy) {
+                if (str_starts_with($copy->master_position_id, 'order-') || in_array($copy->id, $managed, true)) {
+                    continue;
+                }
                 $this->follow($connection, $rule, $follower, $copy, $sources[$copy->master_position_id] ?? null, $snapshots[$follower->id], $client, $leaseOwner);
             }
         }
+        DB::transaction(function () use ($connection): void {
+            User::whereKey($connection->user_id)->lockForUpdate()->firstOrFail();
+            app(TerminalCoordinator::class)->reconcile($connection->user_id);
+        }, 3);
+        app(TerminalWake::class)->notifyPending($connection->user_id);
         $this->leases->renew($connection->id, $leaseOwner);
         CTraderConnection::whereKey($connection->id)->where('lease_owner', $leaseOwner)->where('status', '!=', 'revoked')
             ->update(['status' => 'connected', 'last_error' => null]);
@@ -71,7 +129,7 @@ class DemoCopier
 
     private function observe(CTraderConnection $connection, CopyRule $rule, TradingAccount $master, TradingAccount $follower, array $source, array &$positions, DemoClientContract $client, string $leaseOwner, ?CTraderCopy $observed = null): void
     {
-        $sourceSymbol = CTraderSymbol::where('trading_account_id', $master->id)->where('broker_symbol_id', (string) ($source['tradeData']['symbolId'] ?? ''))->first();
+        $sourceSymbol = $this->masterSources->cTraderSymbol($master, (string) ($source['tradeData']['symbolId'] ?? ''));
         $pair = $sourceSymbol ? $this->mapping->forSource($rule, $sourceSymbol->name) : null;
         $targetSymbol = $pair ? CTraderSymbol::where('trading_account_id', $follower->id)->where('name', $pair['follower'])->first() : null;
         $copy = $observed ?? CTraderCopy::create([
@@ -112,12 +170,13 @@ class DemoCopier
         }
         $copy->update(['source_broker_symbol_id' => $sourceSymbol->broker_symbol_id, 'target_broker_symbol_id' => $targetSymbol->broker_symbol_id,
             'target_symbol' => $targetSymbol->name, 'source_side' => $this->positionSide($source)]);
-        $volume = $this->openingVolume($copy, $rule, $sourceSymbol, $targetSymbol);
-        if ($volume === null) {
-            $this->ignore($copy, 'broker_volume_limit');
+        $sized = $this->openingVolume($copy, $rule, $sourceSymbol, $targetSymbol, $master, $follower);
+        if ($sized['reason'] !== null) {
+            $this->ignore($copy, $sized['reason']);
 
             return;
         }
+        $volume = $sized['volume'];
         $payload = ['ctidTraderAccountId' => (int) $follower->broker_account_id, 'symbolId' => (int) $targetSymbol->broker_symbol_id,
             'orderType' => 1, 'tradeSide' => $this->positionSide($source), 'volume' => $volume];
         $this->execute($connection, $rule, $follower, $copy, 'open', $payload, $positions, $client, $leaseOwner);
@@ -197,7 +256,9 @@ class DemoCopier
             $currentRule = $rule->fresh();
             $currentFollower = $follower->fresh();
             $master = TradingAccount::findOrFail($rule->master_account_id);
-            if ($currentFollower->mode !== 'ctrader_demo' || $master->mode !== 'ctrader_demo' || $currentFollower->ctrader_connection_id !== $connection->id || $master->ctrader_connection_id !== $connection->id) {
+            if ($currentFollower->account_type !== 'HEDGED' || $currentFollower->user_id !== $connection->user_id || $master->user_id !== $connection->user_id
+                || $currentFollower->mode !== 'ctrader_demo' || ! in_array($master->mode, ['terminal_demo', 'ctrader_demo'], true)
+                || $currentFollower->ctrader_connection_id !== $connection->id || ($master->mode === 'ctrader_demo' && $master->ctrader_connection_id !== $connection->id)) {
                 throw new RuntimeException('ctrader_demo_scope_mismatch');
             }
             if ($kind === 'open') {
@@ -206,7 +267,7 @@ class DemoCopier
                     $reason = 'account_paused';
                 }
                 $pair = $this->mapping->forSource($currentRule, $copy->symbol);
-                $sourceSymbol = CTraderSymbol::where('trading_account_id', $master->id)->where('broker_symbol_id', $copy->source_broker_symbol_id)->first();
+                $sourceSymbol = $this->masterSources->cTraderSymbol($master, $copy->source_broker_symbol_id);
                 $targetSymbol = CTraderSymbol::where('trading_account_id', $currentFollower->id)->where('broker_symbol_id', $this->mapping->targetId($copy))->first();
                 if ($currentRule->user_id !== $connection->user_id || $currentRule->master_account_id !== $master->id || $currentRule->follower_account_id !== $currentFollower->id
                     || ! $pair || $pair['follower'] !== $this->mapping->target($copy)
@@ -219,11 +280,14 @@ class DemoCopier
                 }
                 $reason ??= $currentRule->hasValidVolumeSizing() ? null : 'invalid_sizing_configuration';
                 if ($currentRule->fixed_volume_micros !== $rule->fixed_volume_micros
+                    || $currentRule->risk_policy != $rule->risk_policy
                     || ($currentRule->fixed_volume_micros === null && $currentRule->multiplier_bps !== $rule->multiplier_bps)) {
                     $reason ??= 'configuration_changed';
                 }
-                if ($reason === null && $this->openingVolume($copy, $currentRule, $sourceSymbol, $targetSymbol) !== (int) $payload['volume']) {
-                    $reason = 'configuration_changed';
+                if ($reason === null) {
+                    $sized = $this->openingVolume($copy, $currentRule, $sourceSymbol, $targetSymbol, $master, $currentFollower);
+                    $reason = $sized['reason'] === 'broker_volume_limit' ? 'configuration_changed'
+                        : ($sized['reason'] ?? ($sized['volume'] !== (int) $payload['volume'] ? 'configuration_changed' : null));
                 }
                 $reason ??= $this->openingPolicy->rejection($currentRule, $copy->source_side === 1 ? 'buy' : 'sell');
                 $reason ??= $this->riskRejection($currentFollower, $copy, (int) $payload['volume'], $positions);
@@ -294,19 +358,23 @@ class DemoCopier
         }
     }
 
-    private function openingVolume(CTraderCopy $copy, CopyRule $rule, CTraderSymbol $sourceSymbol, CTraderSymbol $targetSymbol): ?int
+    private function openingVolume(CTraderCopy $copy, CopyRule $rule, CTraderSymbol $sourceSymbol, CTraderSymbol $targetSymbol, TradingAccount $master, TradingAccount $follower): array
     {
         if ($sourceSymbol->lot_size < 1 || $targetSymbol->lot_size < 1 || $targetSymbol->step_volume < 1
             || $targetSymbol->min_volume < 1 || $targetSymbol->max_volume < $targetSymbol->min_volume) {
-            return null;
+            return ['volume' => null, 'reason' => 'broker_volume_limit'];
         }
-        $volume = $this->volumeSizer->cTrader((int) $copy->master_initial_volume, (int) $rule->multiplier_bps, $rule->fixed_volume_micros,
-            (int) $sourceSymbol->lot_size, (int) $targetSymbol->lot_size, (int) $targetSymbol->step_volume)['rounded'];
+        $sized = app(EconomicRisk::class)->opening($rule, $master, $follower, (int) $copy->master_initial_volume,
+            (int) $sourceSymbol->lot_size, (int) $targetSymbol->lot_size, (int) $targetSymbol->step_volume);
+        if ($sized['reason']) {
+            return ['volume' => null, 'reason' => $sized['reason']];
+        }
+        $volume = $sized['rounded'];
         if ($volume->isLessThan($targetSymbol->min_volume) || $volume->isGreaterThan($targetSymbol->max_volume)) {
-            return null;
+            return ['volume' => null, 'reason' => 'broker_volume_limit'];
         }
 
-        return $volume->toInt();
+        return ['volume' => $volume->toInt(), 'reason' => null];
     }
 
     private function riskRejection(TradingAccount $follower, CTraderCopy $copy, int $volume, array $positions): ?string
@@ -318,10 +386,11 @@ class DemoCopier
         if (! $symbol || $symbol->lot_size < 1) {
             return 'symbol_unavailable';
         }
-        $orderMicros = BigInteger::of($volume)->multipliedBy(1000000)->quotient($symbol->lot_size)->toInt();
-        if ($orderMicros > $follower->max_order_micros) {
+        $orderMicros = BigInteger::of($volume)->multipliedBy(1000000)->quotient($symbol->lot_size);
+        if ($orderMicros->isGreaterThan($follower->max_order_micros)) {
             return 'max_order_exceeded';
         }
+        $orderMicros = $orderMicros->toInt();
         $followerRuleIds = CopyRule::where('follower_account_id', $follower->id)->select('id');
         if (CTraderCommand::whereIn('ctrader_copy_id', CTraderCopy::whereIn('copy_rule_id', $followerRuleIds)->select('id'))->whereIn('status', ['submitting', 'accepted', 'unknown'])->exists()) {
             return 'follower_has_uncertain_execution';
@@ -332,8 +401,11 @@ class DemoCopier
             if (! $positionSymbol || $positionSymbol->lot_size < 1) {
                 return 'exposure_symbol_unknown';
             }
-            $positionMicros = BigInteger::of($position['tradeData']['volume'])->multipliedBy(1000000)->quotient($positionSymbol->lot_size)->toInt();
-            $exposure += $positionMicros;
+            $positionMicros = BigInteger::of($position['tradeData']['volume'])->multipliedBy(1000000)->quotient($positionSymbol->lot_size);
+            if ($positionMicros->isGreaterThan($follower->max_exposure_micros - $exposure)) {
+                return 'max_exposure_exceeded';
+            }
+            $exposure += $positionMicros->toInt();
         }
 
         return $exposure > $follower->max_exposure_micros ? 'max_exposure_exceeded'
@@ -354,6 +426,9 @@ class DemoCopier
     {
         foreach (CTraderCommand::where('ctrader_connection_id', $connection->id)->whereIn('status', ['prepared', 'submitting', 'accepted', 'unknown'])->get() as $command) {
             $copy = CTraderCopy::findOrFail($command->ctrader_copy_id);
+            if (str_starts_with($copy->master_position_id, 'order-')) {
+                continue;
+            }
             $rule = CopyRule::findOrFail($copy->copy_rule_id);
             $positions = $snapshots[$rule->follower_account_id] ?? null;
             if ($positions === null) {

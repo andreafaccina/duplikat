@@ -18,6 +18,17 @@ class TerminalSecurityTest extends TestCase
 {
     use RefreshDatabase;
 
+    public function test_required_ea_helpers_are_authenticated_downloads_from_the_source_allowlist(): void
+    {
+        foreach (['risk', 'netting'] as $name) {
+            $this->getJson('/api/v1/terminals/download/'.$name)->assertUnauthorized();
+        }
+        $this->actingAs(User::factory()->create());
+        $this->get('/api/v1/terminals/download/risk')->assertOk()->assertDownload('DuplikatRisk.mqh');
+        $this->get('/api/v1/terminals/download/netting')->assertOk()->assertDownload('DuplikatNetting.mqh');
+        $this->get('/api/v1/terminals/download/not-a-source')->assertNotFound();
+    }
+
     /** @return array{0: TerminalLink, 1: string} */
     private function pair(User $owner, string $login = '12345'): array
     {
@@ -158,7 +169,7 @@ class TerminalSecurityTest extends TestCase
     }
 
     #[DataProvider('unsupportedAccountModes')]
-    public function test_live_and_netted_native_accounts_are_rejected_before_snapshot_is_persisted(string $field): void
+    public function test_live_native_accounts_are_rejected_before_snapshot_is_persisted(string $field): void
     {
         $this->freezeTime();
         [$link, $token] = $this->pair(User::factory()->create());
@@ -172,7 +183,16 @@ class TerminalSecurityTest extends TestCase
 
     public static function unsupportedAccountModes(): array
     {
-        return ['live account' => ['demo'], 'netted account' => ['hedged']];
+        return ['live account' => ['demo']];
+    }
+
+    public function test_netted_demo_can_publish_master_snapshots_without_becoming_a_hedged_account(): void
+    {
+        $this->freezeTime();
+        [$link, $token] = $this->pair(User::factory()->create());
+        $this->withToken($token)->postJson('/api/terminal/v1/exchange', $this->snapshot($link, ['account' => ['hedged' => false]]))->assertOk();
+        $this->assertDatabaseHas('trading_accounts', ['id' => $link->trading_account_id, 'mode' => 'terminal_demo', 'account_type' => 'NETTED']);
+        $this->assertDatabaseCount('terminal_commands', 0);
     }
 
     public function test_duplicate_agent_session_is_refused_until_the_first_lease_expires(): void

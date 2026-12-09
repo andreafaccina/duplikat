@@ -9,6 +9,8 @@ use App\Models\BillingPlan;
 use App\Models\CopyExecution;
 use App\Models\CopyRule;
 use App\Models\CopyRuleTemplate;
+use App\Models\TerminalLink;
+use App\Models\TerminalSnapshot;
 use App\Models\TradingAccount;
 use App\Models\User;
 use App\Services\Billing\Entitlements;
@@ -16,6 +18,8 @@ use App\Services\EventIngestor;
 use App\Services\ReportExports;
 use App\Services\RuleTemplates;
 use App\Trading\PaperAdapter;
+use App\Trading\Terminal\TerminalCoordinator;
+use App\Trading\Terminal\TerminalDelivery;
 use Carbon\CarbonImmutable;
 use Illuminate\Database\Eloquent\Factories\Sequence;
 use Illuminate\Database\Schema\Blueprint;
@@ -82,6 +86,30 @@ class MySqlCopyConcurrencyTest extends TestCase
         $this->assertDatabaseCount('paper_positions', 1);
         $this->assertDatabaseHas('copy_executions', ['status' => 'rejected', 'reason' => 'max_open_positions_exceeded']);
         $this->assertDatabaseCount('billing_usages', 1);
+    }
+
+    public function test_parallel_netting_planning_and_claims_dispatch_one_command_and_reserve_one_trade(): void
+    {
+        $owner = User::factory()->create();
+        $master = TerminalLink::factory()->online()->create(['user_id' => $owner->id]);
+        $follower = TerminalLink::factory()->online()->create(['user_id' => $owner->id]);
+        $follower->account->update(['account_type' => 'NETTED']);
+        TerminalSnapshot::factory()->create(['terminal_link_id' => $master->id, 'positions' => [
+            ['position_ref' => 'concurrent-source', 'ticket' => '7001', 'symbol' => 'EURUSD', 'side' => 'buy', 'volume_micros' => 100000,
+                'opened_at' => now()->subSecond()->getTimestampMs(), 'stop_loss' => '0', 'take_profit' => '0', 'magic' => 0, 'comment' => ''],
+        ]]);
+        TerminalSnapshot::factory()->create(['terminal_link_id' => $follower->id,
+            'account_state' => ['demo' => true, 'hedged' => false, 'connected' => true, 'trade_allowed' => true, 'currency' => 'EUR'],
+            'netting_proof' => ['version' => 1, 'complete' => true, 'from_ms' => now()->subDay()->getTimestampMs(),
+                'to_ms' => now()->getTimestampMs(), 'pending_symbols' => [], 'deals' => []]]);
+        CopyRule::create(['user_id' => $owner->id, 'master_account_id' => $master->trading_account_id,
+            'follower_account_id' => $follower->trading_account_id, 'symbols' => ['EURUSD'], 'multiplier_bps' => 10000, 'created_at' => now()->subSeconds(5)]);
+        $results = $this->contend($owner->id, 'netting_claim', $follower->id, $follower->id);
+        $this->assertSame(['dispatched', 'idle'], $this->statuses($results));
+        $this->assertDatabaseCount('terminal_netting_ledgers', 1);
+        $this->assertDatabaseCount('terminal_netting_commands', 1);
+        $this->assertDatabaseHas('terminal_netting_commands', ['status' => 'dispatched']);
+        $this->assertDatabaseHas('billing_usage_periods', ['user_id' => $owner->id, 'reserved_count' => 1, 'consumed_count' => 0]);
     }
 
     public function test_parallel_openings_cannot_consume_the_last_monthly_trade_twice(): void
@@ -280,6 +308,16 @@ class MySqlCopyConcurrencyTest extends TestCase
             if ($action === 'paper') {
                 (new ProcessCopyExecution($id))->handle(app(PaperAdapter::class));
                 $result = ['status' => CopyExecution::findOrFail($id)->status];
+            } elseif ($action === 'netting_claim') {
+                config(['terminal.netting_enabled' => true]);
+                $result = DB::transaction(function () use ($ownerId, $id): array {
+                    User::whereKey($ownerId)->lockForUpdate()->firstOrFail();
+                    $link = TerminalLink::where('user_id', $ownerId)->lockForUpdate()->findOrFail($id);
+                    app(TerminalCoordinator::class)->reconcile($ownerId);
+                    $line = app(TerminalDelivery::class)->claim($link);
+
+                    return ['status' => $line === null ? 'idle' : 'dispatched'];
+                }, 3);
             } elseif (in_array($action, ['account_config', 'rule_config'], true)) {
                 $result = self::editConfiguration($action, $id, $ownerId, $actor);
             } elseif (in_array($action, ['template_cap', 'template_replay'], true)) {

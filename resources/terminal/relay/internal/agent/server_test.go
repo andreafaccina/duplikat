@@ -112,8 +112,14 @@ func TestUploadRetriesExactBodyAndCachesAcknowledgement(t *testing.T) {
 }
 
 func TestPushWaitsForReceiptAndIsNotReplayedAfterReconnect(t *testing.T) {
+	for _, command := range []struct{ name, line string }{{"legacy", commandLine()}, {"netting", netCommandLine()}} {
+		t.Run(command.name, func(t *testing.T) { pushWaitsForReceiptAndIsNotReplayedAfterReconnect(t, command.line) })
+	}
+}
+
+func pushWaitsForReceiptAndIsNotReplayedAfterReconnect(t *testing.T, line string) {
+	t.Helper()
 	var streams atomic.Int32
-	line := commandLine()
 	s, _ := testAgent(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/exchange" {
 			_, _ = io.WriteString(w, "OK|1|\nNONE")
@@ -207,7 +213,13 @@ func TestReplyPrecedesPushAndUploadsRemainSequential(t *testing.T) {
 }
 
 func TestRevocationDropsPendingPush(t *testing.T) {
-	line := commandLine()
+	for _, command := range []struct{ name, line string }{{"legacy", commandLine()}, {"netting", netCommandLine()}} {
+		t.Run(command.name, func(t *testing.T) { revocationDropsPendingPush(t, command.line) })
+	}
+}
+
+func revocationDropsPendingPush(t *testing.T, line string) {
+	t.Helper()
 	var streamStarted atomic.Bool
 	s, _ := testAgent(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/stream" {

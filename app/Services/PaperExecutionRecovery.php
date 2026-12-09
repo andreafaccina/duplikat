@@ -10,6 +10,7 @@ use App\Models\PaperPosition;
 use App\Models\TradeEvent;
 use App\Models\TradingAccount;
 use App\Models\User;
+use App\Trading\Terminal\TerminalSymbolMapping;
 use Illuminate\Support\Facades\DB;
 
 class PaperExecutionRecovery
@@ -50,7 +51,7 @@ class PaperExecutionRecovery
         $accounts = TradingAccount::where('user_id', $userId)->whereIn('id', [$rule->master_account_id, $rule->follower_account_id])->get()->keyBy('id');
         abort_unless($accounts->count() === 2, 404);
         abort_unless($accounts->every(fn (TradingAccount $account): bool => $account->mode === 'paper')
-            && in_array($event->kind, ['open', 'close'], true) && in_array($event->symbol, ['EURUSD', 'GBPUSD'], true)
+            && in_array($event->kind, ['open', 'close'], true) && app(TerminalSymbolMapping::class)->validIdentifier($event->symbol)
             && in_array($event->side, ['buy', 'sell'], true) && (int) $event->volume_micros > 0
             && preg_match('/^[A-Za-z0-9_-]{1,64}$/D', $event->position_ref) === 1, 409, 'L’esecuzione non appartiene a un contesto paper recuperabile.');
     }

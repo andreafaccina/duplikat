@@ -43,6 +43,7 @@ type laravelFixture struct {
 	queued, dispatched, receipt bool
 	dispatchCount, receiptCount int
 	initialClaim                chan string
+	netting                     bool
 }
 
 func (fixture *laravelFixture) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
@@ -78,9 +79,7 @@ func (fixture *laravelFixture) ServeHTTP(writer http.ResponseWriter, request *ht
 		current.uploads++
 		ack := ""
 		if token == fixture.masterToken && !fixture.dispatched {
-			fixture.queued = true
-			issued := time.Now().UnixMilli()
-			fixture.command = fmt.Sprintf("COMMAND|%s|open|EURUSD.a|buy|10000|0|0|0|1000000012|%d|%d", commandID, issued, issued+10000)
+			fixture.queueCommand()
 			writer.Header().Set("X-Duplikat-Pending", fixture.terminals[fixture.followerToken].link)
 		}
 		if token == fixture.followerToken && len(payload.Receipts) == 1 {
@@ -120,6 +119,15 @@ func (fixture *laravelFixture) ServeHTTP(writer http.ResponseWriter, request *ht
 		}
 	default:
 		writer.WriteHeader(http.StatusNotFound)
+	}
+}
+
+func (fixture *laravelFixture) queueCommand() {
+	fixture.queued = true
+	issued := time.Now().UnixMilli()
+	fixture.command = fmt.Sprintf("COMMAND|%s|open|EURUSD.a|buy|10000|0|0|0|1000000012|%d|%d", commandID, issued, issued+10000)
+	if fixture.netting {
+		fixture.command = fmt.Sprintf("NETCOMMAND|%s|open|EURUSD.a|buy|10000|0|0|0|1000000012|%d|%d|0|0|%d|%s", commandID, issued, issued+10000, issued-1000, strings.Repeat("a", 64))
 	}
 }
 
@@ -169,6 +177,19 @@ func awaitLocal(t *testing.T, client *http.Client, endpoint, token, body, prefix
 }
 
 func TestMasterSnapshotPushesToFollowerWithoutAnotherFollowerUploadAndAcknowledgesOnce(t *testing.T) {
+	for _, current := range []struct {
+		name        string
+		netting     bool
+		privateWake bool
+	}{{"legacy", false, false}, {"netting", true, false}, {"private_wake", false, true}, {"netting_private_wake", true, true}} {
+		t.Run(current.name, func(t *testing.T) {
+			masterSnapshotPushesToFollowerAndAcknowledgesOnce(t, current.netting, current.privateWake)
+		})
+	}
+}
+
+func masterSnapshotPushesToFollowerAndAcknowledgesOnce(t *testing.T, netting, privateWake bool) {
+	t.Helper()
 	masterToken := "dt_" + strings.Repeat("a", 64)
 	followerToken := "dt_" + strings.Repeat("b", 64)
 	foreignToken := "dt_" + strings.Repeat("c", 64)
@@ -182,12 +203,14 @@ func TestMasterSnapshotPushesToFollowerWithoutAnotherFollowerUploadAndAcknowledg
 		},
 		masterToken: masterToken, followerToken: followerToken,
 		initialClaim: make(chan string, 3),
+		netting:      netting,
 	}
 	laravelServer := httptest.NewServer(fixture)
 	t.Cleanup(laravelServer.Close)
 	relay, err := gateway.New(gateway.Config{
 		LaravelURL: laravelServer.URL, AllowLocalHTTP: true,
 		RequestTimeout: 2 * time.Second, KeepAlive: time.Hour,
+		WakeToken: strings.Repeat("w", 32),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -224,8 +247,24 @@ func TestMasterSnapshotPushesToFollowerWithoutAnotherFollowerUploadAndAcknowledg
 		}
 	}
 
-	if reply := awaitLocal(t, client, agentServer.URL, masterToken, masterBody, "REPLY\n", false); reply != "REPLY\nOK|1|\nNONE" {
-		t.Fatalf("unexpected master reply: %q", reply)
+	if privateWake {
+		fixture.mu.Lock()
+		fixture.queueCommand()
+		fixture.mu.Unlock()
+		request, _ := http.NewRequest(http.MethodPost, gatewayServer.URL+"/internal/wake", strings.NewReader(fmt.Sprintf(`{"scope":%q,"links":[2]}`, scopeA)))
+		request.Header.Set("Authorization", "Bearer "+strings.Repeat("w", 32))
+		response, err := client.Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		response.Body.Close()
+		if response.StatusCode != http.StatusNoContent {
+			t.Fatalf("private wake failed: %d", response.StatusCode)
+		}
+	} else {
+		if reply := awaitLocal(t, client, agentServer.URL, masterToken, masterBody, "REPLY\n", false); reply != "REPLY\nOK|1|\nNONE" {
+			t.Fatalf("unexpected master reply: %q", reply)
+		}
 	}
 	pushed := awaitLocal(t, client, agentServer.URL, followerToken, followerBody, "PUSH\n", true)
 	fixture.mu.Lock()
@@ -272,7 +311,11 @@ observe:
 	if fixture.dispatchCount != 1 || fixture.receiptCount != 1 || !fixture.receipt {
 		t.Fatalf("delivery was not acknowledged exactly once: dispatch=%d receipt=%d", fixture.dispatchCount, fixture.receiptCount)
 	}
-	if fixture.terminals[followerToken].uploads != 2 || fixture.terminals[foreignToken].uploads != 1 || fixture.terminals[masterToken].uploads != 1 {
+	masterUploads := 1
+	if privateWake {
+		masterUploads = 0
+	}
+	if fixture.terminals[followerToken].uploads != 2 || fixture.terminals[foreignToken].uploads != 1 || fixture.terminals[masterToken].uploads != masterUploads {
 		t.Fatal("local polling or cached replies uploaded additional snapshots")
 	}
 	if fixture.terminals[foreignToken].claims != 1 {

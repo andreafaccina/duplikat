@@ -351,6 +351,104 @@ class SetupGuideTest extends TestCase
         Queue::assertNothingPushed();
     }
 
+    #[DataProvider('demoMasterRoles')]
+    public function test_demo_paths_follow_the_follower_engine_and_accept_read_only_netting_masters(string $source, bool $cross, string $masterType): void
+    {
+        $this->freezeTime();
+        [$owner, $rule] = $this->demoRoleScenario($source, $cross, $masterType);
+
+        $response = $this->actingAs($owner)->getJson('/api/v1/setup-guide?source='.$source)->assertOk()
+            ->assertJsonPath('source', $source)->assertJsonPath('progress', ['completed' => 6, 'total' => 6, 'state' => 'configured']);
+
+        $steps = $this->steps($response);
+        $this->assertSame('complete', $steps['connection']['status']);
+        $this->assertSame('complete', $steps['first_copy']['status']);
+        $other = $this->getJson('/api/v1/setup-guide?source='.($source === 'terminals' ? 'ctrader' : 'terminals'))->assertOk();
+        $this->assertSame('pending', $this->steps($other)['first_copy']['status']);
+        $this->assertSame($masterType, TradingAccount::findOrFail($rule->master_account_id)->account_type);
+    }
+
+    public static function demoMasterRoles(): array
+    {
+        return [
+            'terminal master to cTrader' => ['ctrader', true, 'HEDGED'],
+            'netted terminal master to cTrader' => ['ctrader', true, 'NETTED'],
+            'cTrader master to terminal' => ['terminals', true, 'HEDGED'],
+            'netted cTrader master to terminal' => ['terminals', true, 'NETTED'],
+            'netted terminal master to terminal' => ['terminals', false, 'NETTED'],
+            'netted cTrader master to cTrader' => ['ctrader', false, 'NETTED'],
+        ];
+    }
+
+    public function test_cross_confirmation_requires_the_terminal_master_binding_identity(): void
+    {
+        [$owner, $rule] = $this->demoRoleScenario('ctrader', true, 'NETTED');
+        TerminalLink::where('trading_account_id', $rule->master_account_id)->update(['server' => 'another-server']);
+
+        $response = $this->actingAs($owner)->getJson('/api/v1/setup-guide?source=ctrader')->assertOk();
+
+        $this->assertSame('pending', $this->steps($response)['first_copy']['status']);
+    }
+
+    public function test_cross_confirmation_requires_the_ctrader_master_authorization_owner(): void
+    {
+        [$owner, $rule] = $this->demoRoleScenario('terminals', true, 'NETTED');
+        $master = TradingAccount::findOrFail($rule->master_account_id);
+        CTraderConnection::whereKey($master->ctrader_connection_id)->update(['user_id' => User::factory()->create()->id]);
+
+        $response = $this->actingAs($owner)->getJson('/api/v1/setup-guide?source=terminals')->assertOk();
+
+        $this->assertSame('pending', $this->steps($response)['first_copy']['status']);
+    }
+
+    public function test_a_terminal_follower_path_points_to_the_offline_ctrader_master_without_losing_past_confirmation(): void
+    {
+        [$owner, $rule] = $this->demoRoleScenario('terminals', true, 'NETTED');
+        $master = TradingAccount::findOrFail($rule->master_account_id);
+        CTraderConnection::whereKey($master->ctrader_connection_id)->update(['lease_expires_at' => now()]);
+
+        $response = $this->actingAs($owner)->getJson('/api/v1/setup-guide?source=terminals')->assertOk()->assertJsonPath('source', 'terminals');
+
+        $steps = $this->steps($response);
+        $this->assertSame('attention', $steps['connection']['status']);
+        $this->assertSame('ctrader', $steps['connection']['action']);
+        $this->assertSame('complete', $steps['first_copy']['status']);
+    }
+
+    public function test_a_netting_follower_is_not_counted_as_a_supported_demo_path_without_an_explicit_capability(): void
+    {
+        [$owner, $rule] = $this->demoRoleScenario('terminals', true, 'NETTED');
+        TradingAccount::whereKey($rule->follower_account_id)->update(['account_type' => 'NETTED']);
+
+        $response = $this->actingAs($owner)->getJson('/api/v1/setup-guide?source=terminals')->assertOk();
+
+        $this->assertSame('pending', $this->steps($response)['enabled_rule']['status']);
+        $this->assertSame('pending', $this->steps($response)['first_copy']['status']);
+    }
+
+    /** @return array{User, CopyRule, Model} */
+    private function demoRoleScenario(string $source, bool $cross, string $masterType): array
+    {
+        [$owner, $rule, $record] = $this->scenario($source);
+        if ($cross && $source === 'ctrader') {
+            $link = TerminalLink::factory()->online()->create(['user_id' => $owner->id]);
+            TerminalSnapshot::factory()->create(['terminal_link_id' => $link->id, 'account_state' => ['connected' => true, 'trade_allowed' => false, 'hedged' => $masterType === 'HEDGED']]);
+            $rule->update(['master_account_id' => $link->trading_account_id]);
+        } elseif ($cross) {
+            $connection = CTraderConnection::factory()->create(['user_id' => $owner->id, 'last_heartbeat_at' => now(), 'lease_expires_at' => now()->addMinute()]);
+            $master = TradingAccount::create(['user_id' => $owner->id, 'name' => 'Cross master', 'platform' => 'ctrader', 'mode' => 'ctrader_demo', 'broker' => 'Demo',
+                'login' => 'cross-master', 'ctrader_connection_id' => $connection->id, 'account_type' => $masterType]);
+            $rule->update(['master_account_id' => $master->id]);
+        }
+        TradingAccount::whereKey($rule->master_account_id)->update(['account_type' => $masterType]);
+        if (! $cross && $source === 'terminals') {
+            $link = TerminalLink::where('trading_account_id', $rule->master_account_id)->firstOrFail();
+            $link->snapshot->update(['account_state' => ['connected' => true, 'trade_allowed' => false, 'hedged' => false]]);
+        }
+
+        return [$owner, $rule, $record];
+    }
+
     /** @return array{User, CopyRule, Model} */
     private function scenario(string $source, ?User $owner = null): array
     {

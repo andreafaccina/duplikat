@@ -15,6 +15,9 @@ use App\Services\Billing\Entitlements;
 use App\Services\EventIngestor;
 use App\Trading\CopyRuleSettings;
 use App\Trading\CTrader\CTraderSymbolMapping;
+use App\Trading\MasterSources;
+use App\Trading\RiskSettings;
+use App\Trading\Terminal\NettingProof;
 use App\Trading\Terminal\TerminalSymbolMapping;
 use Illuminate\Http\Exceptions\HttpResponseException;
 use Illuminate\Http\Request;
@@ -32,6 +35,7 @@ class TradingController extends Controller
             'user' => $r->user(),
             'accounts' => TradingAccount::where('user_id', $uid)->orderBy('id')->limit(100)->get(),
             'rules' => CopyRule::where('user_id', $uid)->orderBy('id')->limit(100)->get(),
+            'features' => ['terminal_netting' => (bool) config('terminal.netting_enabled', false), 'ctrader_pending_orders' => (bool) config('ctrader.copy_pending_orders', false)],
             'positions' => PaperPosition::join('copy_rules as r', 'r.id', '=', 'paper_positions.copy_rule_id')
                 ->join('trade_events as e', function ($join) {
                     $join->on('e.master_account_id', '=', 'r.master_account_id')->on('e.position_ref', '=', 'paper_positions.position_ref')->where('e.kind', 'open');
@@ -64,9 +68,11 @@ class TradingController extends Controller
             'max_exposure_micros' => 'required|integer|min:10000|max:1000000000|gte:max_order_micros',
             ...$this->positionLimitRules(),
             ...$this->symbolExposureRules(),
+            ...app(RiskSettings::class)->accountRules(),
         ]);
         $data['max_open_positions'] = isset($data['max_open_positions']) ? (int) $data['max_open_positions'] : null;
         $data['max_symbol_exposure_micros'] = isset($data['max_symbol_exposure_micros']) ? (int) $data['max_symbol_exposure_micros'] : null;
+        $data['risk_limits'] = app(RiskSettings::class)->normalizeLimits($data['risk_limits'] ?? null);
         $account = $this->mutate($r, function () use ($r, $data) {
             if (TradingAccount::where('user_id', $r->user()->id)->count() >= 100) {
                 $this->invalid('Limite MVP: 100 conti per utente.');
@@ -76,6 +82,7 @@ class TradingController extends Controller
             }
             $account = TradingAccount::create([...$data, 'user_id' => $r->user()->id]);
             $account->refresh();
+            app(RiskSettings::class)->assertCurrency($data['risk_limits'], $account->currency);
             $this->audit($r, 'account.created', ['account_id' => $account->id, 'max_open_positions' => $data['max_open_positions'],
                 'max_symbol_exposure_micros' => $data['max_symbol_exposure_micros']]);
 
@@ -93,10 +100,14 @@ class TradingController extends Controller
             'max_exposure_micros' => 'sometimes|required|integer|min:10000|max:1000000000',
             ...$this->positionLimitRules(),
             ...$this->symbolExposureRules(),
+            ...app(RiskSettings::class)->accountRules(),
             ...$this->expectedVersionRules(),
         ]);
         $expectedVersion = isset($data['expected_version']) ? (int) $data['expected_version'] : null;
         unset($data['expected_version']);
+        if (array_key_exists('risk_limits', $data)) {
+            $data['risk_limits'] = app(RiskSettings::class)->normalizeLimits($data['risk_limits']);
+        }
         if (array_key_exists('max_open_positions', $data) && $data['max_open_positions'] !== null) {
             $data['max_open_positions'] = (int) $data['max_open_positions'];
         }
@@ -107,6 +118,9 @@ class TradingController extends Controller
         return $this->mutate($r, function () use ($r, $id, $data, $expectedVersion) {
             $a = TradingAccount::where('user_id', $r->user()->id)->lockForUpdate()->findOrFail($id);
             $this->assertConfigurationVersion($a, $expectedVersion);
+            if (array_key_exists('risk_limits', $data)) {
+                app(RiskSettings::class)->assertCurrency($data['risk_limits'], $a->currency);
+            }
             if (($data['max_order_micros'] ?? $a->max_order_micros) > ($data['max_exposure_micros'] ?? $a->max_exposure_micros)) {
                 $this->invalid('Esposizione massima inferiore al limite per ordine.');
             }
@@ -122,16 +136,19 @@ class TradingController extends Controller
         $data = $r->validate([
             'master_account_id' => 'required|integer', 'follower_account_id' => 'required|integer|different:master_account_id',
             ...app(CopyRuleSettings::class)->rules(),
+            ...app(RiskSettings::class)->policyRules(),
             ...$this->mappingRules(),
         ]);
         $data['opening_policy'] = app(CopyRuleSettings::class)->normalizeOpeningPolicy($data['opening_policy'] ?? null);
         $data['fixed_volume_micros'] = isset($data['fixed_volume_micros']) ? (int) $data['fixed_volume_micros'] : null;
+        $data['risk_policy'] = app(RiskSettings::class)->normalizePolicy($data['risk_policy'] ?? null);
+        app(RiskSettings::class)->assertCompatible($data['risk_policy'], $data['fixed_volume_micros']);
         $rule = $this->mutate($r, function () use ($r, $data, $entitlements) {
             $accounts = [];
             foreach (['master_account_id', 'follower_account_id'] as $key) {
                 $accounts[] = TradingAccount::where('user_id', $r->user()->id)->findOrFail($data[$key]);
             }
-            if (($data['symbol_mappings'] ?? []) !== [] && (! in_array($accounts[0]->mode, ['terminal_demo', 'ctrader_demo'], true) || $accounts[0]->mode !== $accounts[1]->mode)) {
+            if (($data['symbol_mappings'] ?? []) !== [] && (! in_array($accounts[0]->mode, ['terminal_demo', 'ctrader_demo'], true) || ! in_array($accounts[1]->mode, ['terminal_demo', 'ctrader_demo'], true))) {
                 $this->invalid('Il mapping richiede due conti demo dello stesso ambiente.');
             }
             $data['symbol_mappings'] = $this->normalizeMappings($data['symbol_mappings'] ?? []);
@@ -162,6 +179,7 @@ class TradingController extends Controller
         $data = $r->validate([
             'enabled' => 'sometimes|required|boolean',
             ...app(CopyRuleSettings::class)->rules(partial: true),
+            ...app(RiskSettings::class)->policyRules(),
             ...$this->mappingRules(),
             ...$this->expectedVersionRules(),
         ]);
@@ -170,6 +188,9 @@ class TradingController extends Controller
         if (array_key_exists('opening_policy', $data)) {
             $data['opening_policy'] = app(CopyRuleSettings::class)->normalizeOpeningPolicy($data['opening_policy']);
         }
+        if (array_key_exists('risk_policy', $data)) {
+            $data['risk_policy'] = app(RiskSettings::class)->normalizePolicy($data['risk_policy']);
+        }
         if (array_key_exists('fixed_volume_micros', $data) && $data['fixed_volume_micros'] !== null) {
             $data['fixed_volume_micros'] = (int) $data['fixed_volume_micros'];
         }
@@ -177,15 +198,18 @@ class TradingController extends Controller
         return $this->mutate($r, function () use ($r, $id, $data, $entitlements, $expectedVersion) {
             $rule = CopyRule::where('user_id', $r->user()->id)->lockForUpdate()->findOrFail($id);
             $this->assertConfigurationVersion($rule, $expectedVersion);
+            app(RiskSettings::class)->assertCompatible(
+                array_key_exists('risk_policy', $data) ? $data['risk_policy'] : $rule->risk_policy,
+                array_key_exists('fixed_volume_micros', $data) ? $data['fixed_volume_micros'] : $rule->fixed_volume_micros);
             $master = TradingAccount::where('user_id', $r->user()->id)->findOrFail($rule->master_account_id);
             $follower = TradingAccount::where('user_id', $r->user()->id)->findOrFail($rule->follower_account_id);
             if (array_key_exists('symbol_mappings', $data)) {
-                if ($data['symbol_mappings'] !== [] && (! in_array($master->mode, ['terminal_demo', 'ctrader_demo'], true) || $master->mode !== $follower->mode)) {
+                if ($data['symbol_mappings'] !== [] && (! in_array($master->mode, ['terminal_demo', 'ctrader_demo'], true) || ! in_array($follower->mode, ['terminal_demo', 'ctrader_demo'], true))) {
                     $this->invalid('Il mapping richiede due conti demo dello stesso ambiente.');
                 }
                 $data['symbol_mappings'] = $this->normalizeMappings($data['symbol_mappings']);
-                $mapping = $master->mode === 'ctrader_demo' ? app(CTraderSymbolMapping::class) : app(TerminalSymbolMapping::class);
-                if ($data['symbol_mappings'] !== $this->normalizeMappings($rule->symbol_mappings ?? []) && $mapping->locked($rule)) {
+                if ($data['symbol_mappings'] !== $this->normalizeMappings($rule->symbol_mappings ?? [])
+                    && (app(TerminalSymbolMapping::class)->locked($rule) || app(CTraderSymbolMapping::class)->locked($rule))) {
                     throw ValidationException::withMessages(['symbol_mappings' => 'Chiudi le copie e risolvi i comandi in corso prima di cambiare i simboli.']);
                 }
             }
@@ -223,7 +247,7 @@ class TradingController extends Controller
             'event_id' => 'required|uuid', 'master_account_id' => 'required|integer',
             'position_ref' => 'required|string|max:64|regex:/^[A-Za-z0-9_-]+$/',
             'kind' => ['required', Rule::in(['open', 'close'])], 'side' => ['required', Rule::in(['buy', 'sell'])],
-            'symbol' => ['required', Rule::in(['EURUSD', 'GBPUSD'])],
+            'symbol' => ['required', 'string', 'regex:/^[A-Za-z0-9_.#-]{1,40}$/D'],
             'volume_micros' => 'required|integer|min:10000|max:100000000',
         ]);
         [$event, $created] = $ingestor->ingest($r->user()->id, $data);
@@ -312,17 +336,15 @@ class TradingController extends Controller
     /** @return array<string, mixed> */
     private function mappingRules(): array
     {
-        return ['symbol_mappings' => 'sometimes|array:EURUSD,GBPUSD|max:2', 'symbol_mappings.*' => 'required|array:master,follower',
-            'symbol_mappings.*.master' => ['required', 'string', 'regex:/^[A-Za-z0-9_.#-]{1,40}$/D'],
-            'symbol_mappings.*.follower' => ['required', 'string', 'regex:/^[A-Za-z0-9_.#-]{1,40}$/D']];
+        return app(CopyRuleSettings::class)->mappingRules();
     }
 
     private function normalizeMappings(array $mappings): ?array
     {
         $helper = app(TerminalSymbolMapping::class);
         foreach ($mappings as $canonical => $pair) {
-            if (! $helper->validName($pair['master'], $canonical) || ! $helper->validName($pair['follower'], $canonical)) {
-                throw ValidationException::withMessages(['symbol_mappings' => 'Usa soltanto nomi esatti della stessa famiglia EURUSD o GBPUSD.']);
+            if (! is_string($canonical) || ! $helper->validName($pair['master'], $canonical) || ! $helper->validName($pair['follower'], $canonical)) {
+                throw ValidationException::withMessages(['symbol_mappings' => 'Usa identificatori e nomi broker esatti presenti nei cataloghi dei conti.']);
             }
             if ($pair['master'] === $canonical && $pair['follower'] === $canonical) {
                 unset($mappings[$canonical]);
@@ -337,7 +359,38 @@ class TradingController extends Controller
 
     private function validateCopyEnvironment(TradingAccount $master, TradingAccount $follower, array $symbols, array $mappings = []): void
     {
+        $nettingFollower = false;
+        if ($follower->account_type === 'NETTED') {
+            if (! config('terminal.netting_enabled', false) || $follower->mode !== 'terminal_demo' || $follower->platform !== 'mt5') {
+                $this->invalid('Il follower netting richiede MT5 demo e l’attivazione del modulo sul server.');
+            }
+            $link = TerminalLink::where('user_id', $follower->user_id)->where('trading_account_id', $follower->id)->with(['account', 'snapshot'])->first();
+            if (! $link || app(NettingProof::class)->data($link) === null || ! ($link->snapshot->account_state['trade_allowed'] ?? false)) {
+                $this->invalid('Aggiorna l’EA MT5, abilita EnableNettingFollower e verifica la connessione e lo storico del conto demo.');
+            }
+            $nettingFollower = true;
+        }
         if ($master->mode === 'paper' && $follower->mode === 'paper') {
+            return;
+        }
+        if ($master->mode !== $follower->mode && in_array($master->mode, ['terminal_demo', 'ctrader_demo'], true) && in_array($follower->mode, ['terminal_demo', 'ctrader_demo'], true)) {
+            $sources = app(MasterSources::class);
+            $source = $sources->terminal($master);
+            $target = $sources->terminal($follower);
+            if ($source === null || $target === null || (! ($target['account_state']['hedged'] ?? false) && ! $nettingFollower)) {
+                $this->invalid('Collegare conti demo con follower hedged e snapshot aggiornati.');
+            }
+            $helper = app(TerminalSymbolMapping::class);
+            $configuration = new CopyRule(['symbol_mappings' => $mappings]);
+            foreach (array_unique([...$symbols, ...array_keys($mappings)]) as $canonical) {
+                $pair = $helper->pair($configuration, $canonical);
+                $sourceSpecs = array_values(array_filter($source['symbols'], fn (array $spec): bool => ($spec['name'] ?? null) === $pair['master']));
+                $targetSpecs = array_values(array_filter($target['symbols'], fn (array $spec): bool => ($spec['name'] ?? null) === $pair['follower']));
+                if (count($sourceSpecs) !== 1 || count($targetSpecs) !== 1 || ! $helper->compatible($sourceSpecs[0], $targetSpecs[0], $canonical, $pair['master'], $pair['follower'])) {
+                    throw ValidationException::withMessages(['symbol_mappings' => 'Strumenti non compatibili fra i cataloghi dei due broker.']);
+                }
+            }
+
             return;
         }
         if ($master->mode === 'terminal_demo' && $follower->mode === 'terminal_demo') {
@@ -353,8 +406,8 @@ class TradingController extends Controller
             $configuration = new CopyRule(['symbol_mappings' => $mappings]);
             foreach (array_unique([...$symbols, ...array_keys($mappings)]) as $canonical) {
                 $pair = $helper->pair($configuration, $canonical);
-                $sourceSpec = collect($links[0]->snapshot->symbols)->firstWhere('name', $pair['master']);
-                $targetSpec = collect($links[1]->snapshot->symbols)->firstWhere('name', $pair['follower']);
+                $sourceSpec = collect($links[0]->snapshot->symbols)->first(fn (array $spec): bool => ($spec['name'] ?? null) === $pair['master']);
+                $targetSpec = collect($links[1]->snapshot->symbols)->first(fn (array $spec): bool => ($spec['name'] ?? null) === $pair['follower']);
                 if (! $sourceSpec || ! $targetSpec || ! $helper->compatible($sourceSpec, $targetSpec, $canonical, $pair['master'], $pair['follower'])) {
                     throw ValidationException::withMessages(['symbol_mappings' => 'Simboli non disponibili o non compatibili: verifica valute, contratto e precisione e aggiorna gli EA.']);
                 }
@@ -366,8 +419,8 @@ class TradingController extends Controller
             $this->invalid('Collegare conti dello stesso ambiente: paper oppure cTrader demo con la stessa autorizzazione.');
         }
         foreach ([$master, $follower] as $account) {
-            if ($account->account_type !== 'HEDGED') {
-                $this->invalid('La copia demo richiede conti cTrader hedged.');
+            if (! in_array($account->account_type, $account->id === $master->id ? ['HEDGED', 'NETTED'] : ['HEDGED'], true)) {
+                $this->invalid('La copia demo richiede un follower cTrader hedged.');
             }
         }
         $helper = app(CTraderSymbolMapping::class);
@@ -375,8 +428,8 @@ class TradingController extends Controller
         $catalog = CTraderSymbol::whereIn('trading_account_id', [$master->id, $follower->id])->get()->groupBy('trading_account_id');
         foreach (array_unique([...$symbols, ...array_keys($mappings)]) as $canonical) {
             $pair = $helper->pair($configuration, $canonical);
-            $source = $catalog->get($master->id, collect())->firstWhere('name', $pair['master']);
-            $target = $catalog->get($follower->id, collect())->firstWhere('name', $pair['follower']);
+            $source = $catalog->get($master->id, collect())->first(fn (CTraderSymbol $symbol): bool => $symbol->name === $pair['master']);
+            $target = $catalog->get($follower->id, collect())->first(fn (CTraderSymbol $symbol): bool => $symbol->name === $pair['follower']);
             if (! $source || ! $target || ! $helper->compatible($source, $target, $canonical)) {
                 throw ValidationException::withMessages(['symbol_mappings' => 'Simboli cTrader non disponibili o non compatibili. Ferma il worker e sincronizza i conti prima di scegliere gli alias.']);
             }

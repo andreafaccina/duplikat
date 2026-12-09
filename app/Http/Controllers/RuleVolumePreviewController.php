@@ -3,11 +3,11 @@
 namespace App\Http\Controllers;
 
 use App\Services\RuleVolumePreview;
+use App\Trading\CopyRuleSettings;
 use App\Trading\Terminal\TerminalSymbolMapping;
 use Closure;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
-use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 
 class RuleVolumePreviewController extends Controller
@@ -21,14 +21,11 @@ class RuleVolumePreviewController extends Controller
         $data = $request->validate([
             'master_account_id' => $this->integerRules(1, PHP_INT_MAX),
             'follower_account_id' => [...$this->integerRules(1, PHP_INT_MAX), 'different:master_account_id'],
-            'symbol' => ['required', 'string', Rule::in(['EURUSD', 'GBPUSD'])],
+            'symbol' => ['required', 'string', 'regex:/^[A-Za-z0-9_.#-]{1,40}$/D'],
             'master_volume_micros' => $this->integerRules(1, 100000000),
             'multiplier_bps' => $this->integerRules(1, 100000),
             'fixed_volume_micros' => $this->integerRules(1, 100000000, nullable: true),
-            'symbol_mappings' => ['sometimes', 'array:EURUSD,GBPUSD', 'max:2'],
-            'symbol_mappings.*' => ['required', 'array:master,follower'],
-            'symbol_mappings.*.master' => ['required', 'string', 'regex:/^[A-Za-z0-9_.#-]{1,40}$/D'],
-            'symbol_mappings.*.follower' => ['required', 'string', 'regex:/^[A-Za-z0-9_.#-]{1,40}$/D'],
+            ...app(CopyRuleSettings::class)->mappingRules(),
         ]);
         foreach (['master_account_id', 'follower_account_id', 'master_volume_micros', 'multiplier_bps', 'fixed_volume_micros'] as $field) {
             if ($data[$field] !== null) {
@@ -39,8 +36,8 @@ class RuleVolumePreviewController extends Controller
             throw ValidationException::withMessages(['follower_account_id' => 'Scegli due conti distinti per confrontare il dimensionamento.']);
         }
         foreach ($data['symbol_mappings'] ?? [] as $canonical => $pair) {
-            if (! $mapping->validName($pair['master'], $canonical) || ! $mapping->validName($pair['follower'], $canonical)) {
-                throw ValidationException::withMessages(['symbol_mappings' => 'Usa soltanto nomi esatti della stessa famiglia EURUSD o GBPUSD.']);
+            if (! is_string($canonical) || ! $mapping->validName($pair['master'], $canonical) || ! $mapping->validName($pair['follower'], $canonical)) {
+                throw ValidationException::withMessages(['symbol_mappings' => 'Usa identificatori e nomi broker esatti presenti nei cataloghi dei conti.']);
             }
         }
 

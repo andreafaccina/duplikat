@@ -68,14 +68,19 @@ class PaperAdapter implements ExecutionAdapter
             ->where('status', 'open')->limit($maximum)->get(['id'])->count())) {
             return $this->reject($execution, $reason);
         }
-        $volume = $this->volumeSizer->microLots((int) $event->volume_micros, (int) $rule->multiplier_bps,
-            $rule->fixed_volume_micros, (int) $follower->lot_step_micros)['rounded']->toInt();
-        if ($volume < $follower->min_lot_micros) {
+        $sized = app(EconomicRisk::class)->opening($rule, $master, $follower, (int) $event->volume_micros,
+            1000000, 1000000, (int) $follower->lot_step_micros);
+        if ($sized['reason']) {
+            return $this->reject($execution, $sized['reason']);
+        }
+        $volume = $sized['rounded'];
+        if ($volume->isLessThan($follower->min_lot_micros)) {
             return $this->reject($execution, 'below_minimum_volume');
         }
-        if ($volume > $follower->max_order_micros) {
+        if ($volume->isGreaterThan($follower->max_order_micros)) {
             return $this->reject($execution, 'max_order_exceeded');
         }
+        $volume = $volume->toInt();
         $exposure = PaperPosition::where('follower_account_id', $follower->id)->where('status', 'open')->sum('volume_micros');
         if ($exposure + $volume > $follower->max_exposure_micros) {
             return $this->reject($execution, 'max_exposure_exceeded');

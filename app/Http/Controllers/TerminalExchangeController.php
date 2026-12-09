@@ -8,6 +8,9 @@ use App\Models\TerminalLink;
 use App\Models\TerminalSnapshot;
 use App\Models\User;
 use App\Services\Billing\Entitlements;
+use App\Trading\EconomicSnapshot;
+use App\Trading\PositionSlices;
+use App\Trading\Terminal\NettingCoordinator;
 use App\Trading\Terminal\TerminalCoordinator;
 use App\Trading\Terminal\TerminalDelivery;
 use Carbon\CarbonImmutable;
@@ -35,8 +38,24 @@ class TerminalExchangeController extends Controller
             foreach (['min_lot_micros', 'max_lot_micros', 'lot_step_micros', 'digits'] as $field) {
                 $symbol[$field] = (int) $symbol[$field];
             }
+            if (is_array($symbol['economics'] ?? null)) {
+                $symbol['economics']['linear'] = (bool) $symbol['economics']['linear'];
+            }
         }
         unset($symbol);
+        if (is_array($data['netting_proof'] ?? null)) {
+            $data['netting_proof']['version'] = (int) $data['netting_proof']['version'];
+            $data['netting_proof']['complete'] = (bool) $data['netting_proof']['complete'];
+            foreach (['from_ms', 'to_ms'] as $field) {
+                $data['netting_proof'][$field] = (int) $data['netting_proof'][$field];
+            }
+            foreach ($data['netting_proof']['deals'] as &$deal) {
+                foreach (['volume_micros', 'magic', 'time_ms'] as $field) {
+                    $deal[$field] = (int) $deal[$field];
+                }
+            }
+            unset($deal);
+        }
         $authenticated = $request->attributes->get('terminal_link');
         $hash = hash('sha256', $request->getContent());
         $text = DB::transaction(function () use ($data, $authenticated, $hash, $coordinator, $delivery, $entitlements): string {
@@ -57,15 +76,26 @@ class TerminalExchangeController extends Controller
                 }
                 abort_if($data['sequence'] < $link->last_sequence, 409, 'Sequenza terminale obsoleta.');
             }
+            $sourcePositions = $data['continuity_ok'] ? app(PositionSlices::class)->expand($link->trading_account_id, $data['positions'], false) : null;
             TerminalSnapshot::updateOrCreate(['terminal_link_id' => $link->id], [
                 'account_state' => $data['account'], 'symbols' => $data['symbols'], 'positions' => $data['positions'],
+                'source_positions' => $sourcePositions,
+                'netting_proof' => $data['netting_proof'] ?? null,
                 'continuity_ok' => $data['continuity_ok'], 'observed_at' => CarbonImmutable::createFromTimestampMs($data['observed_at']),
             ]);
             $link->update(['session_id' => $data['session_id'], 'lease_expires_at' => now()->addSeconds(15),
                 'last_seen_at' => now(), 'status' => $data['account']['connected'] ? 'online' : 'offline']);
-            $link->account->update(['mode' => 'terminal_demo', 'currency' => $data['account']['currency']]);
+            $link->account->update(['mode' => 'terminal_demo', 'currency' => $data['account']['currency'],
+                'account_type' => $data['account']['hedged'] ? 'HEDGED' : 'NETTED']);
+            $link->account->forceFill(['economic_snapshot' => app(EconomicSnapshot::class)->terminal($link->account,
+                $data['account'], CarbonImmutable::createFromTimestampMs($data['observed_at']))])->save();
             $ack = '';
             foreach ($data['receipts'] as $receipt) {
+                if (app(NettingCoordinator::class)->receipt($link, $receipt)) {
+                    $ack = $receipt['command_id'];
+
+                    continue;
+                }
                 $command = TerminalCommand::where('terminal_link_id', $link->id)->where('command_id', $receipt['command_id'])->firstOrFail();
                 abort_unless($command->submitted_at !== null, 422, 'Ricevuta per comando non consegnato.');
                 if ($receipt['status'] === 'filled' && $command->kind === 'open') {

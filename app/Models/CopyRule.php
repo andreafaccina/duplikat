@@ -12,7 +12,7 @@ class CopyRule extends Model
 
     protected function casts(): array
     {
-        return ['symbols' => 'array', 'symbol_mappings' => 'array', 'opening_policy' => 'array', 'fixed_volume_micros' => 'integer', 'enabled' => 'boolean', 'config_version' => 'integer'];
+        return ['symbols' => 'array', 'symbol_mappings' => 'array', 'opening_policy' => 'array', 'risk_policy' => 'array', 'fixed_volume_micros' => 'integer', 'enabled' => 'boolean', 'config_version' => 'integer'];
     }
 
     public function hasValidVolumeSizing(): bool

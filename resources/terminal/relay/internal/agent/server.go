@@ -17,6 +17,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"duplikat/relay/internal/protocol"
 )
 
 const maxBody = 524288
@@ -326,7 +328,7 @@ func (s *session) uploads() {
 			}
 			if status == http.StatusOK {
 				lines := strings.Split(reply, "\n")
-				if len(lines) > 1 && strings.HasPrefix(lines[1], "COMMAND|") {
+				if len(lines) > 1 && (strings.HasPrefix(lines[1], "COMMAND|") || strings.HasPrefix(lines[1], "NETCOMMAND|")) {
 					if command, valid := parseCommand(lines[1]); valid {
 						s.remember(command)
 						filtered := s.pushes[:0]
@@ -396,6 +398,14 @@ func validReply(reply string, sequence int64) bool {
 	if lines[1] == "NONE" {
 		return true
 	}
+	if strings.HasPrefix(lines[1], "NETCOMMAND|") {
+		raw := strings.Split(strings.TrimRight(reply, "\r\n"), "\n")
+		if len(raw) != 2 {
+			return false
+		}
+		_, valid := parseCommand(raw[1])
+		return valid
+	}
 	_, valid := parseCommand(lines[1])
 	return valid
 }
@@ -405,6 +415,13 @@ func parseCommand(line string) (push, bool) {
 		return push{}, false
 	}
 	fields := strings.Split(line, "|")
+	if len(fields) > 0 && fields[0] == "NETCOMMAND" {
+		expires, valid := protocol.NetCommand(fields)
+		if !valid {
+			return push{}, false
+		}
+		return push{id: fields[1], line: line, expires: expires}, true
+	}
 	if len(fields) != 12 || fields[0] != "COMMAND" || !commandIDPattern.MatchString(fields[1]) {
 		return push{}, false
 	}

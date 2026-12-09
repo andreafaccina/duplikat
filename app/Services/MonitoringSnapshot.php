@@ -2,6 +2,7 @@
 
 namespace App\Services;
 
+use App\Models\CopyRule;
 use App\Models\CTraderConnection;
 use App\Models\TerminalLink;
 use App\Services\Billing\QuotaAlerts;
@@ -36,17 +37,27 @@ class MonitoringSnapshot
             }
         }
 
-        $terminalUncertain = $this->commands('terminal_commands', $userId)->where('status', 'unknown')->count();
-        $ctraderUncertain = $this->commands('ctrader_commands', $userId)->where('status', 'unknown')->count();
+        $terminalUncertain = $this->commands('terminal_commands', $userId)->where('status', 'unknown')->count()
+            + $this->commands('terminal_netting_commands', $userId)->where('status', 'unknown')->count();
+        $ctraderUncertain = $this->commands('ctrader_commands', $userId)->where('status', 'unknown')->count()
+            + DB::table('ctrader_pending_orders as pending')->join('ctrader_commands as command', 'command.id', '=', 'pending.place_command_id')
+                ->where('pending.user_id', $userId)->where('command.user_id', $userId)->where('pending.status', 'needs_review')->where('command.status', '!=', 'unknown')->count();
         $cutoff = $now->subSeconds(self::PendingStaleSeconds);
-        $terminalStale = $this->commands('terminal_commands', $userId)->whereIn('status', ['queued', 'dispatched', 'retry_requested'])->where('created_at', '<', $cutoff)->count();
-        $ctraderStale = $this->commands('ctrader_commands', $userId)->whereIn('status', ['prepared', 'submitting', 'submitted', 'accepted', 'partially_filled', 'retry_requested'])->where('created_at', '<', $cutoff)->count();
+        $terminalStale = $this->commands('terminal_commands', $userId)->whereIn('status', ['queued', 'dispatched', 'retry_requested'])->where('created_at', '<', $cutoff)->count()
+            + $this->commands('terminal_netting_commands', $userId)->whereIn('status', ['queued', 'dispatched'])->where('created_at', '<', $cutoff)->count();
+        $nettingQuarantined = $this->commands('terminal_netting_ledgers', $userId)->where('status', 'quarantined')->count();
+        $ctraderStale = $this->commands('ctrader_commands', $userId)->whereIn('status', ['prepared', 'submitting', 'submitted', 'accepted', 'partially_filled', 'retry_requested'])
+            ->whereNotExists(fn (Builder $query) => $query->selectRaw('1')->from('ctrader_pending_orders as pending')
+                ->whereColumn('pending.place_command_id', 'ctrader_commands.id')->where('pending.user_id', $userId)
+                ->where('pending.status', 'unresolved')->where('ctrader_commands.status', 'accepted'))
+            ->where('created_at', '<', $cutoff)->count();
         $paperStale = $this->commands('copy_executions', $userId)->where('status', 'pending')->where('created_at', '<', $cutoff)->count();
         $paperFailed = $this->commands('copy_executions', $userId)->where('status', 'failed')->count();
         foreach ([
             ['terminal_uncertain_commands', 'terminals', $terminalUncertain],
             ['ctrader_uncertain_commands', 'ctrader', $ctraderUncertain],
             ['terminal_pending_stale', 'terminals', $terminalStale],
+            ['terminal_netting_quarantined', 'terminals', $nettingQuarantined],
             ['ctrader_pending_stale', 'ctrader', $ctraderStale],
             ['paper_pending_stale', 'activity', $paperStale],
             ['paper_failed', 'activity', $paperFailed],
@@ -98,9 +109,11 @@ class MonitoringSnapshot
     {
         $connections = [];
         $links = TerminalLink::where('user_id', $userId)->with([
-            'account' => fn ($query) => $query->where('user_id', $userId)->select('id', 'name'),
+            'account' => fn ($query) => $query->where('user_id', $userId)->select('id', 'name', 'account_type'),
             'snapshot:id,terminal_link_id,account_state,continuity_ok',
         ])->orderBy('id')->limit(100)->get(['id', 'trading_account_id', 'platform', 'status', 'last_seen_at', 'lease_expires_at']);
+        $masters = CopyRule::where('user_id', $userId)->whereIn('master_account_id', $links->pluck('trading_account_id'))->pluck('master_account_id')->all();
+        $followers = CopyRule::where('user_id', $userId)->whereIn('follower_account_id', $links->pluck('trading_account_id'))->pluck('follower_account_id')->all();
         foreach ($links as $link) {
             $status = $this->connectionStatus($link->status, $link->last_seen_at, $link->lease_expires_at, $now);
             $codes = $this->connectionIssues($status);
@@ -108,7 +121,8 @@ class MonitoringSnapshot
                 if ($link->snapshot?->continuity_ok === false) {
                     $codes[] = 'terminal_continuity_lost';
                 }
-                if (($link->snapshot?->account_state['trade_allowed'] ?? null) === false) {
+                $readOnlyMaster = $link->account?->account_type === 'NETTED' && in_array($link->trading_account_id, $masters, true) && ! in_array($link->trading_account_id, $followers, true);
+                if (($link->snapshot?->account_state['trade_allowed'] ?? null) === false && ! $readOnlyMaster) {
                     $codes[] = 'terminal_trading_disabled';
                 }
                 if (($link->snapshot?->account_state['connected'] ?? null) === false) {
@@ -190,6 +204,8 @@ class MonitoringSnapshot
     {
         $samples = $this->commands($table, $userId)
             ->when($table === 'ctrader_commands', fn (Builder $query): Builder => $query->where('status', 'filled'))
+            ->when($table === 'ctrader_commands', fn (Builder $query): Builder => $query->whereNotExists(fn (Builder $pending) => $pending->selectRaw('1')
+                ->from('ctrader_pending_orders')->whereColumn('ctrader_pending_orders.place_command_id', 'ctrader_commands.id')))
             ->whereBetween('confirmed_at_ms', [$now->subHours(self::LatencyWindowHours)->getTimestampMs(), $now->getTimestampMs()])
             ->whereNotNull('queued_at_ms')->whereNotNull('dispatched_at_ms')->where('queued_at_ms', '>=', 0)
             ->whereColumn('dispatched_at_ms', '>=', 'queued_at_ms')->whereColumn('confirmed_at_ms', '>=', 'dispatched_at_ms')

@@ -10,4 +10,5 @@ return [
     'lease_seconds' => (int) env('CTRADER_LEASE_SECONDS', 120),
     'max_event_age_seconds' => (int) env('CTRADER_MAX_EVENT_AGE_SECONDS', 30),
     'symbol_max_age_seconds' => (int) env('CTRADER_SYMBOL_MAX_AGE_SECONDS', 86400),
+    'copy_pending_orders' => (bool) env('CTRADER_COPY_PENDING_ORDERS', false),
 ];

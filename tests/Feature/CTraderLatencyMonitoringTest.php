@@ -3,8 +3,10 @@
 namespace Tests\Feature;
 
 use App\Models\CTraderCommand;
+use App\Models\CTraderPendingOrder;
 use App\Models\TerminalCommand;
 use App\Models\TerminalCopy;
+use App\Models\TerminalNettingLedger;
 use App\Models\User;
 use Carbon\CarbonImmutable;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -16,6 +18,30 @@ use Tests\TestCase;
 class CTraderLatencyMonitoringTest extends TestCase
 {
     use RefreshDatabase;
+
+    public function test_broker_waiting_for_a_pending_trigger_is_not_copy_latency_or_a_stale_market_command(): void
+    {
+        $this->freezeTime();
+        $pending = CTraderPendingOrder::factory()->create();
+        $command = CTraderCommand::findOrFail($pending->place_command_id);
+        $command->update(['created_at' => now()->subHours(2)]);
+        $owner = User::findOrFail($pending->user_id);
+        $this->actingAs($owner)->getJson('/api/v1/monitoring')->assertOk()->assertJsonPath('summary.pending_stale', 0);
+        $end = now()->getTimestampMs();
+        $command->update(['status' => 'filled', 'queued_at_ms' => $end - 7200000, 'dispatched_at_ms' => $end - 7200000, 'confirmed_at_ms' => $end]);
+        $this->getJson('/api/v1/monitoring')->assertOk()->assertJsonPath('ctrader_latency.samples', 0);
+        $pending->update(['status' => 'needs_review']);
+        $command->update(['status' => 'accepted']);
+        $this->getJson('/api/v1/monitoring')->assertOk()->assertJsonPath('summary.uncertain_commands', 1);
+    }
+
+    public function test_quarantined_netting_ledgers_are_visible_even_with_new_netting_openings_disabled(): void
+    {
+        $ledger = TerminalNettingLedger::factory()->create(['status' => 'quarantined']);
+        config(['terminal.netting_enabled' => false]);
+        $response = $this->actingAs(User::findOrFail($ledger->user_id))->getJson('/api/v1/monitoring')->assertOk();
+        $this->assertSame(1, collect($response->json('issues'))->firstWhere('code', 'terminal_netting_quarantined')['count']);
+    }
 
     public function test_legacy_commands_do_not_invent_millisecond_samples_and_monitoring_does_not_change_them(): void
     {

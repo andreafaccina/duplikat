@@ -63,7 +63,7 @@ Route::prefix('api/v1')->group(function () {
         Route::post('/terminals/{id}/rotate', [TerminalController::class, 'rotate'])->whereNumber('id')->middleware('verified.setup');
         Route::delete('/terminals/{id}', [TerminalController::class, 'destroy'])->whereNumber('id');
         Route::post('/terminal-commands/{id}/retry', [TerminalController::class, 'retry'])->whereNumber('id');
-        Route::get('/terminals/download/{platform}', [TerminalController::class, 'download'])->whereIn('platform', ['mt4', 'mt5', 'common']);
+        Route::get('/terminals/download/{platform}', [TerminalController::class, 'download'])->whereIn('platform', ['mt4', 'mt5', 'common', 'risk', 'netting']);
         Route::get('/ctrader/status', [CTraderController::class, 'status'])->name('ctrader.status');
         Route::get('/ctrader/connect', [CTraderController::class, 'redirect'])->middleware('verified.setup')->name('ctrader.connect');
         Route::get('/ctrader/callback', [CTraderController::class, 'callback'])->name('ctrader.callback');

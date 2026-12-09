@@ -71,7 +71,7 @@ const reportExportActionBusy = ref(false), reportExportNotice = ref(''), reportE
 const reportExportLimits = reactive({ max_rows: 100000, active_per_user: 2, ttl_hours: 24 });
 const reportExportRequests = new Map();
 let reportExportsRequestVersion = 0, reportExportActionVersion = 0;
-const reportStatusSets = reactive({ paper: ['pending', 'simulated', 'rejected', 'failed'], terminals: ['queued', 'dispatched', 'unknown', 'filled', 'rejected', 'retry_requested', 'superseded'], ctrader: ['prepared', 'submitting', 'submitted', 'accepted', 'partially_filled', 'unknown', 'filled', 'rejected', 'retry_requested', 'superseded'] });
+const reportStatusSets = reactive({ paper: ['pending', 'simulated', 'rejected', 'failed'], terminals: ['queued', 'dispatched', 'unknown', 'filled', 'rejected', 'retry_requested', 'superseded'], netting: ['queued', 'dispatched', 'unknown', 'filled', 'rejected', 'cancelled'], ctrader: ['prepared', 'submitting', 'submitted', 'accepted', 'partially_filled', 'unknown', 'filled', 'rejected', 'retry_requested', 'superseded'] });
 let reportRequestVersion = 0, reportSessionVersion = 0;
 const auth = reactive({ name: '', email: '', password: '', password_confirmation: '' });
 const securityLinks = (() => {
@@ -107,8 +107,45 @@ const factorPassword = ref(''), factorCode = ref(''), factorRecovery = ref(''), 
 const passwordUsesRecovery = ref(false);
 const authHeading = computed(() => authMode.value === 'challenge' ? 'Conferma il tuo accesso.' : authMode.value === 'forgot' ? 'Recupera la password.' : authMode.value === 'reset' ? 'Scegli una nuova password.' : register.value ? 'Crea il tuo spazio.' : 'Il tuo cockpit ti aspetta.');
 if (securityLinks.invalidReset || securityLinks.invalidVerification) error.value = 'Il link non è valido. Richiedi una nuova email.';
-const account = reactive({ name: '', platform: 'mt5', broker: '', login: '', mode: 'paper', maxOrder: 1, maxExposure: 5, maxOpenPositions: '', maxSymbolExposure: '' });
+const account = reactive({ name: '', platform: 'mt5', broker: '', login: '', mode: 'paper', currency: '', maxOrder: 1, maxExposure: 5, maxOpenPositions: '', maxSymbolExposure: '' });
 const savedPositionLimit = ref(null), savedSymbolExposureLimit = ref(null);
+const accountRisk = reactive({ minFreeMargin: '', minMarginLevel: '', maxFloatingLoss: '', maxTradeRisk: '' }), savedAccountRiskLimits = ref(null), invalidSavedAccountRisk = ref(false);
+const riskDecimal = (value, positive = false) => {
+    if (typeof value !== 'string' || !/^[0-9]{1,14}(?:[.,][0-9]{1,8})?$/.test(value.trim())) return undefined;
+    const text = value.trim().replace(',', '.'), [whole, fraction = ''] = text.split('.'), significant = fraction.replace(/0+$/, '');
+    const canonical = whole.replace(/^0+(?=\d)/, '') + (significant ? '.' + significant : '');
+    return positive && !/[1-9]/.test(canonical) ? undefined : canonical;
+};
+const validAccountRiskLimits = limits => limits === null || (limits && typeof limits === 'object' && !Array.isArray(limits) && /^[A-Z]{3}$/.test(limits.currency || '')
+    && Object.keys(limits).length >= 2 && Object.keys(limits).every(key => ['currency', 'min_free_margin', 'min_margin_level_bps', 'max_floating_loss', 'max_trade_risk'].includes(key))
+    && ['min_free_margin', 'max_floating_loss', 'max_trade_risk'].every(key => !Object.hasOwn(limits, key) || riskDecimal(limits[key], key !== 'min_free_margin') !== undefined)
+    && (!Object.hasOwn(limits, 'min_margin_level_bps') || (Number.isInteger(limits.min_margin_level_bps) && limits.min_margin_level_bps >= 1 && limits.min_margin_level_bps <= 100000000)));
+function normalizedAccountRisk(limits) {
+    if (limits === null || !validAccountRiskLimits(limits)) return limits;
+    return { currency: limits.currency, ...Object.fromEntries(['min_free_margin', 'min_margin_level_bps', 'max_floating_loss', 'max_trade_risk'].filter(key => Object.hasOwn(limits, key)).map(key => [key, key === 'min_margin_level_bps' ? limits[key] : riskDecimal(limits[key], key !== 'min_free_margin')])) };
+}
+function loadAccountRisk(item) {
+    const limits = item?.risk_limits ?? null; savedAccountRiskLimits.value = normalizedAccountRisk(limits);
+    invalidSavedAccountRisk.value = !validAccountRiskLimits(limits) || (limits !== null && limits.currency !== item?.currency);
+    Object.assign(accountRisk, { minFreeMargin: typeof limits?.min_free_margin === 'string' ? limits.min_free_margin : '', minMarginLevel: Number.isInteger(limits?.min_margin_level_bps) ? percentText(limits.min_margin_level_bps) : '', maxFloatingLoss: typeof limits?.max_floating_loss === 'string' ? limits.max_floating_loss : '', maxTradeRisk: typeof limits?.max_trade_risk === 'string' ? limits.max_trade_risk : '' });
+}
+function resetAccountRisk() { invalidSavedAccountRisk.value = false; Object.assign(accountRisk, { minFreeMargin: '', minMarginLevel: '', maxFloatingLoss: '', maxTradeRisk: '' }); }
+const accountRiskLimitsValue = computed(() => {
+    const limits = { currency: account.currency };
+    for (const [draft, key] of [['minFreeMargin', 'min_free_margin'], ['maxFloatingLoss', 'max_floating_loss'], ['maxTradeRisk', 'max_trade_risk']]) {
+        if (accountRisk[draft].trim()) { const value = riskDecimal(accountRisk[draft], key !== 'min_free_margin'); if (value === undefined) return undefined; limits[key] = value; }
+    }
+    if (accountRisk.minMarginLevel.trim()) { const bps = percentBps(accountRisk.minMarginLevel, 100000000); if (bps === null) return undefined; limits.min_margin_level_bps = bps; }
+    return Object.keys(limits).length === 1 ? null : validAccountRiskLimits(limits) ? normalizedAccountRisk(limits) : undefined;
+});
+const accountRiskError = computed(() => invalidSavedAccountRisk.value ? 'I limiti monetari salvati richiedono una verifica. Rimuovili esplicitamente prima di sostituirli.' : accountRiskLimitsValue.value === undefined ? 'Verifica valuta e limiti: importi decimali senza esponenti, soglie di perdita maggiori di zero e livello margine da 0,01%.' : '');
+const accountEconomicSnapshot = computed(() => {
+    const snapshot = data.value.accounts.find(item => item.id === editId.value)?.economic_snapshot;
+    const amount = value => typeof value === 'string' && /^-?[0-9]{1,30}(?:\.[0-9]{1,8})?$/.test(value);
+    return snapshot && ['terminal_broker', 'ctrader_broker'].includes(snapshot.source) && /^[A-Z]{3}$/.test(snapshot.currency || '') && typeof snapshot.observed_at === 'string' && !Number.isNaN(Date.parse(snapshot.observed_at))
+        && ['balance', 'equity', 'unrealized_pnl'].every(key => amount(snapshot[key])) && ['margin_used', 'free_margin'].every(key => snapshot[key] === null || amount(snapshot[key])) ? snapshot : null;
+});
+const economicAmount = value => value === null ? 'Non disponibile' : value.replace('.', ',');
 const accountConfiguration = reactive({ version: undefined, invalid: false, conflict: false, exhausted: false, reloading: false, reloadError: '' });
 const ruleConfiguration = reactive({ version: undefined, invalid: false, conflict: false, exhausted: false, reloading: false, reloadError: '' });
 const configurationToggleConflicts = reactive(new Map());
@@ -159,7 +196,26 @@ const accountVolumeSummary = (item, key) => !item || !Object.hasOwn(item, key) ?
 const symbolExposureSummary = item => !item || !Object.hasOwn(item, 'max_symbol_exposure_micros') ? 'Non disponibile' : item.max_symbol_exposure_micros === null ? 'Nessun limite aggiuntivo' : accountVolumeSummary(item, 'max_symbol_exposure_micros');
 const positionLimitSummary = item => !item || !Object.hasOwn(item, 'max_open_positions') ? 'Non disponibile' : item.max_open_positions === null ? 'Nessun limite aggiuntivo' : Number.isInteger(item.max_open_positions) && item.max_open_positions >= 1 && item.max_open_positions <= 200 ? String(item.max_open_positions) : 'Non disponibile';
 const rule = reactive({ master_account_id: '', follower_account_id: '', multiplier: 1, symbols: ['EURUSD', 'GBPUSD'] });
-const ruleSizing = reactive({ mode: 'multiplier', fixedLots: '0.10' }), savedFixedVolume = ref(null);
+const ruleSizing = reactive({ mode: 'multiplier', fixedLots: '0.10', riskPercent: '1.00' }), savedFixedVolume = ref(null), savedRuleRiskPolicy = ref(null), invalidSavedRuleRisk = ref(false);
+const percentBps = (value, maximum = 10000) => {
+    const text = String(value).trim();
+    if (!/^(?:0|[1-9][0-9]{0,6})(?:[.,][0-9]{1,2})?$/.test(text)) return null;
+    const [whole, fraction = ''] = text.replace(',', '.').split('.'), bps = Number(whole) * 100 + Number(fraction.padEnd(2, '0'));
+    return bps >= 1 && bps <= maximum ? bps : null;
+};
+const percentText = bps => `${Math.floor(bps / 100)}.${String(bps % 100).padStart(2, '0')}`;
+const validRuleRiskPolicy = value => value === null || (value && typeof value === 'object' && !Array.isArray(value)
+    && (value.mode === 'equity_proportional' ? Object.keys(value).length === 1 : value.mode === 'risk_percent' && Object.keys(value).length === 2 && Number.isInteger(value.risk_bps) && value.risk_bps >= 1 && value.risk_bps <= 10000));
+const ruleRiskPolicyValue = computed(() => ruleSizing.mode === 'equity_proportional' ? { mode: 'equity_proportional' } : ruleSizing.mode === 'risk_percent' ? { mode: 'risk_percent', risk_bps: percentBps(ruleSizing.riskPercent) } : null);
+const ruleRiskPolicyError = computed(() => invalidSavedRuleRisk.value ? 'Il dimensionamento salvato richiede una verifica. Reimpostalo prima di salvare.' : ruleSizing.mode === 'risk_percent' && percentBps(ruleSizing.riskPercent) === null ? 'Inserisci una percentuale da 0,01 a 100, con al massimo 2 decimali.' : '');
+function loadRuleSizing(item) {
+    const policy = item?.risk_policy ?? null;
+    savedRuleRiskPolicy.value = policy && validRuleRiskPolicy(policy) ? policy.mode === 'equity_proportional' ? { mode: policy.mode } : { mode: policy.mode, risk_bps: policy.risk_bps } : policy; savedFixedVolume.value = item?.fixed_volume_micros ?? null;
+    invalidSavedRuleRisk.value = !validRuleRiskPolicy(policy) || (policy !== null && savedFixedVolume.value !== null);
+    Object.assign(ruleSizing, { mode: validRuleRiskPolicy(policy) && policy ? policy.mode : savedFixedVolume.value === null ? 'multiplier' : 'fixed',
+        fixedLots: savedFixedVolume.value === null ? '0.10' : fixedLotsText(savedFixedVolume.value), riskPercent: policy?.mode === 'risk_percent' && Number.isInteger(policy.risk_bps) ? percentText(policy.risk_bps) : '1.00' });
+}
+function resetRuleSizing() { invalidSavedRuleRisk.value = false; rule.multiplier = 1; Object.assign(ruleSizing, { mode: 'multiplier', fixedLots: '0.10', riskPercent: '1.00' }); }
 const fixedVolumeMicros = value => {
     if (!/^(?:0|[1-9][0-9]{0,2})(?:[.,][0-9]{1,6})?$/.test(value)) return null;
     const [whole, fraction = ''] = value.replace(',', '.').split('.');
@@ -168,7 +224,7 @@ const fixedVolumeMicros = value => {
 };
 const fixedLotsText = micros => Number.isInteger(micros) && micros >= 1 && micros <= 100000000 ? `${Math.floor(micros / 1000000)}.${String(micros % 1000000).padStart(6, '0')}`.replace(/\.?0+$/, '') : '';
 const fixedSizingError = computed(() => ruleSizing.mode === 'fixed' && fixedVolumeMicros(ruleSizing.fixedLots) === null ? 'Indica un lotto fisso maggiore di zero, fino a 100 lotti e con al massimo 6 decimali.' : '');
-const sizingSummary = copyRule => copyRule.fixed_volume_micros == null ? `× ${(copyRule.multiplier_bps / 10000).toFixed(4)}` : fixedLotsText(copyRule.fixed_volume_micros) ? `Lotto fisso ${fixedLotsText(copyRule.fixed_volume_micros).replace('.', ',')}` : 'Dimensionamento da verificare';
+const sizingSummary = copyRule => copyRule.risk_policy?.mode === 'equity_proportional' ? `Rapporto equity × ${(copyRule.multiplier_bps / 10000).toFixed(4)}` : copyRule.risk_policy?.mode === 'risk_percent' && validRuleRiskPolicy(copyRule.risk_policy) ? `Rischio ${percentText(copyRule.risk_policy.risk_bps).replace('.', ',')}% con SL` : copyRule.fixed_volume_micros == null ? `× ${(copyRule.multiplier_bps / 10000).toFixed(4)}` : fixedLotsText(copyRule.fixed_volume_micros) ? `Lotto fisso ${fixedLotsText(copyRule.fixed_volume_micros).replace('.', ',')}` : 'Dimensionamento da verificare';
 const openingDraft = reactive({ direction: 'both', limited: false, windows: [] });
 const savedOpeningPolicy = ref(null), invalidSavedOpeningPolicy = ref(false), forcedOpeningPolicyReset = ref(false);
 let openingWindowId = 0;
@@ -214,28 +270,44 @@ const openingPolicySummary = copyRule => {
     return [policy.sides.length === 2 ? 'BUY e SELL' : `Solo ${policy.sides[0].toUpperCase()}`, ...(policy.windows === null ? ['Tutti i giorni, senza limiti orari'] : orderedOpeningWindows(policy.windows).map(window => `${utcWeekdays[window.day - 1].label} ${openingTime(window.start_minute)}–${openingTime(window.end_minute)} UTC`))];
 };
 const ruleMappingOptions = ref(null), ruleMappingLoading = ref(false), ruleMappingError = ref(''), savedRuleMappings = ref({});
-const ruleMappingDraft = reactive({ EURUSD: { master: '', follower: '' }, GBPUSD: { master: '', follower: '' } });
+const ruleMappingDraft = reactive(Object.create(null));
 let ruleMappingRequestVersion = 0;
+const ruleMappingFormVersion = ref(0);
 const event = reactive({ master_account_id: '', position_ref: '', symbol: 'EURUSD', side: 'buy', lots: 0.1 });
 const symbols = ['EURUSD', 'GBPUSD'];
+const validSymbolName = value => typeof value === 'string' && /^[A-Za-z0-9_.#-]{1,40}$/.test(value);
+const ruleSymbolInput = ref(''), ruleSymbolError = ref(''), additionalRuleSymbols = ref([]);
+const ruleSymbolChoices = computed(() => [...new Set([...symbols, ...additionalRuleSymbols.value, ...rule.symbols, ...(ruleMappingOptions.value?.symbols || []).map(item => item.canonical)])].filter(validSymbolName));
+function ensureRuleMappingDraft(canonical) { if (validSymbolName(canonical) && !Object.hasOwn(ruleMappingDraft, canonical)) ruleMappingDraft[canonical] = { master: '', follower: '' }; }
+function addRuleSymbol() {
+    const canonical = ruleSymbolInput.value.trim();
+    if (!validSymbolName(canonical)) { ruleSymbolError.value = 'Usa da 1 a 40 caratteri: lettere, numeri, punto, trattino, underscore o #.'; return; }
+    if (!rule.symbols.includes(canonical) && rule.symbols.length >= 10) { ruleSymbolError.value = 'Una regola può includere al massimo 10 strumenti.'; return; }
+    ensureRuleMappingDraft(canonical);
+    if (!additionalRuleSymbols.value.includes(canonical)) additionalRuleSymbols.value.push(canonical);
+    if (!rule.symbols.includes(canonical)) rule.symbols.push(canonical);
+    ruleSymbolInput.value = ''; ruleSymbolError.value = '';
+}
+function clearRuleSymbolDraft() { ruleSymbolInput.value = ''; ruleSymbolError.value = ''; additionalRuleSymbols.value = []; for (const canonical of Object.keys(ruleMappingDraft)) delete ruleMappingDraft[canonical]; }
+const ruleSymbolsError = computed(() => rule.symbols.length > 10 || new Set(rule.symbols).size !== rule.symbols.length || !rule.symbols.every(validSymbolName) ? 'Scegli fino a 10 strumenti con identificatori validi e distinti.' : '');
 const ruleTemplates = ref([]), ruleTemplatesOpen = ref(false), ruleTemplatesLoaded = ref(false), ruleTemplatesLoading = ref(false);
 const ruleTemplateBusy = ref(false), ruleTemplateSelected = ref(''), ruleTemplateName = ref(''), ruleTemplateError = ref(''), ruleTemplateNotice = ref('');
 let ruleTemplatesRequestVersion = 0, ruleTemplateActionVersion = 0;
 const validPortableRule = value => value && typeof value === 'object' && Number.isInteger(value.multiplier_bps) && value.multiplier_bps >= 1 && value.multiplier_bps <= 100000
     && (value.fixed_volume_micros === null || (Number.isInteger(value.fixed_volume_micros) && value.fixed_volume_micros >= 1 && value.fixed_volume_micros <= 100000000))
-    && Array.isArray(value.symbols) && value.symbols.length >= 1 && value.symbols.length <= symbols.length && new Set(value.symbols).size === value.symbols.length && value.symbols.every(symbol => symbols.includes(symbol))
-    && Object.hasOwn(value, 'opening_policy') && validOpeningPolicy(value.opening_policy);
-const validRuleTemplate = value => value && typeof value === 'object' && !Array.isArray(value) && Object.keys(value).length === 7
+    && Array.isArray(value.symbols) && value.symbols.length >= 1 && value.symbols.length <= 10 && new Set(value.symbols).size === value.symbols.length && value.symbols.every(validSymbolName)
+    && Object.hasOwn(value, 'opening_policy') && validOpeningPolicy(value.opening_policy) && validRuleRiskPolicy(value.risk_policy ?? null) && !(value.risk_policy && value.fixed_volume_micros !== null);
+const validRuleTemplate = value => value && typeof value === 'object' && !Array.isArray(value) && Object.keys(value).every(key => ['id', 'name', 'multiplier_bps', 'fixed_volume_micros', 'symbols', 'opening_policy', 'created_at', 'risk_policy'].includes(key))
     && ['id', 'name', 'multiplier_bps', 'fixed_volume_micros', 'symbols', 'opening_policy', 'created_at'].every(key => Object.hasOwn(value, key))
     && Number.isSafeInteger(value.id) && value.id > 0 && typeof value.name === 'string' && value.name.trim().length > 0 && [...value.name].length <= 80
     && typeof value.created_at === 'string' && !Number.isNaN(Date.parse(value.created_at)) && validPortableRule(value);
 const portableRuleDraft = computed(() => {
     const multiplier = Number(rule.multiplier), bps = Math.round(multiplier * 10000);
-    const value = { multiplier_bps: bps, fixed_volume_micros: ruleSizing.mode === 'fixed' ? fixedVolumeMicros(ruleSizing.fixedLots) : null, symbols: [...rule.symbols], opening_policy: openingPolicyValue.value };
-    return !openingPolicyError.value && !fixedSizingError.value && Number.isFinite(multiplier) && Math.abs(multiplier * 10000 - bps) < 0.0000001 && validPortableRule(value) ? value : null;
+    const value = { multiplier_bps: bps, fixed_volume_micros: ruleSizing.mode === 'fixed' ? fixedVolumeMicros(ruleSizing.fixedLots) : null, symbols: [...rule.symbols], opening_policy: openingPolicyValue.value, ...(ruleRiskPolicyValue.value ? { risk_policy: ruleRiskPolicyValue.value } : {}) };
+    return !openingPolicyError.value && !fixedSizingError.value && !ruleRiskPolicyError.value && Number.isFinite(multiplier) && Math.abs(multiplier * 10000 - bps) < 0.0000001 && validPortableRule(value) ? value : null;
 });
 const selectedRuleTemplate = computed(() => ruleTemplates.value.find(item => String(item.id) === ruleTemplateSelected.value) || null);
-const ruleTemplateDraftError = computed(() => openingPolicyError.value || fixedSizingError.value || (!rule.symbols.length ? 'Scegli almeno un simbolo per salvare un modello.' : !portableRuleDraft.value ? 'Verifica il dimensionamento prima di salvare un modello.' : ''));
+const ruleTemplateDraftError = computed(() => openingPolicyError.value || fixedSizingError.value || ruleRiskPolicyError.value || (!rule.symbols.length ? 'Scegli almeno un simbolo per salvare un modello.' : !portableRuleDraft.value ? 'Verifica il dimensionamento prima di salvare un modello.' : ''));
 const validRuleTemplateName = computed(() => ruleTemplateName.value.trim().length > 0 && [...ruleTemplateName.value.trim()].length <= 80);
 function clearRuleTemplates() {
     ruleTemplatesRequestVersion++; ruleTemplateActionVersion++;
@@ -268,7 +340,8 @@ function applyRuleTemplate() {
     if (panel.value !== 'rule' || !validRuleTemplate(item) || busy.value || ruleTemplateBusy.value || ruleTemplatesLoading.value || configurationBlocked.value) return;
     invalidateRulePreview(true);
     rule.multiplier = item.multiplier_bps / 10000; rule.symbols = [...item.symbols];
-    Object.assign(ruleSizing, { mode: item.fixed_volume_micros === null ? 'multiplier' : 'fixed', fixedLots: item.fixed_volume_micros === null ? '0.10' : fixedLotsText(item.fixed_volume_micros) });
+    invalidSavedRuleRisk.value = false;
+    Object.assign(ruleSizing, { mode: item.risk_policy?.mode || (item.fixed_volume_micros === null ? 'multiplier' : 'fixed'), fixedLots: item.fixed_volume_micros === null ? '0.10' : fixedLotsText(item.fixed_volume_micros), riskPercent: item.risk_policy?.mode === 'risk_percent' ? percentText(item.risk_policy.risk_bps) : '1.00' });
     populateOpeningDraft(item.opening_policy === null ? null : JSON.parse(JSON.stringify(item.opening_policy)), true);
     ruleTemplateError.value = ''; ruleTemplateNotice.value = 'Modello applicato alla bozza. Premi Salva impostazioni per applicare le modifiche alla regola.';
 }
@@ -318,7 +391,7 @@ const time = value => new Date(value).toLocaleString('it-IT');
 const milliseconds = value => value == null ? '—' : `${Number(value).toLocaleString('it-IT')} ms`;
 const money = (amount, currency) => Number.isSafeInteger(Number(amount)) && ['eur', 'usd', 'gbp'].includes(String(currency).toLowerCase()) ? new Intl.NumberFormat('it-IT', { style: 'currency', currency: currency.toUpperCase() }).format(Number(amount) / 100) : '—';
 const utcDate = value => value ? new Date(value).toLocaleDateString('it-IT', { timeZone: 'UTC' }) : '—';
-const reportSources = { paper: 'Paper', terminals: 'MT4 / MT5 demo', ctrader: 'cTrader demo' };
+const reportSources = { paper: 'Paper', terminals: 'MT4 / MT5 demo', netting: 'MT5 netting demo', ctrader: 'cTrader demo' };
 const reportStatusLabel = value => ({ pending: 'In coda', simulated: 'Simulata', failed: 'Errore elaborazione', ...commandStatus }[value] || value);
 const reportFilterError = computed(() => {
     for (const key of ['account_id', 'rule_id']) {
@@ -372,17 +445,28 @@ const billingStatus = status => ({ active: 'Attivo', past_due: 'Pagamento da agg
 const brokerUnits = volume => (Number(volume || 0) / 100).toLocaleString('it-IT', { maximumFractionDigits: 2 });
 const masters = computed(() => data.value.accounts.filter(a => ['paper', 'ctrader_demo', 'terminal_demo'].includes(a.mode) && !data.value.rules.some(r => r.follower_account_id === a.id)));
 const paperMasters = computed(() => masters.value.filter(a => a.mode === 'paper'));
+const paperEventSymbols = computed(() => [...new Set([...symbols, ...data.value.rules.filter(item => item.master_account_id === Number(event.master_account_id)).flatMap(item => item.symbols)])].filter(validSymbolName));
 const demoAccounts = computed(() => data.value.accounts.filter(a => a.mode === 'ctrader_demo'));
 const terminalAccounts = computed(() => data.value.accounts.filter(a => a.mode === 'terminal_demo'));
 const hasDemoAccounts = computed(() => demoAccounts.value.length > 0 || terminalAccounts.value.length > 0);
 const ruleMaster = computed(() => data.value.accounts.find(a => a.id === Number(rule.master_account_id)));
 const ruleFollower = computed(() => data.value.accounts.find(a => a.id === Number(rule.follower_account_id)));
+const terminalNettingEnabled = computed(() => data.value.features?.terminal_netting === true);
+const ctraderPendingEnabled = computed(() => data.value.features?.ctrader_pending_orders === true);
+const terminalNettingAccount = item => item?.platform === 'mt5' && item.account_type === 'NETTED' && ['terminal_demo', 'terminal_pending'].includes(item.mode);
+const permittedNettingFollower = item => terminalNettingEnabled.value && terminalNettingAccount(item) && item.mode === 'terminal_demo';
+const ruleNettingError = computed(() => ruleFollower.value?.account_type !== 'NETTED' || permittedNettingFollower(ruleFollower.value) ? '' : terminalNettingAccount(ruleFollower.value) ? 'Le nuove aperture netting sono disattivate sul server o il terminale deve essere collegato. Puoi sospendere la regola e consultare lo storico.' : 'Questo conto netting non è supportato come follower. Scegli un conto MT5 demo compatibile oppure un follower hedging.');
 const accountReportSources = { paper: 'paper', terminal_demo: 'terminals', terminal_pending: 'terminals', ctrader_demo: 'ctrader' };
-const reportSourceForAccount = item => typeof item?.mode === 'string' && Object.hasOwn(accountReportSources, item.mode) ? accountReportSources[item.mode] : null;
+const reportSourceForTarget = item => terminalNettingAccount(item) ? 'netting' : typeof item?.mode === 'string' && Object.hasOwn(accountReportSources, item.mode) ? accountReportSources[item.mode] : null;
 const reportSourceForRule = item => {
     const master = data.value.accounts.find(account => account.id === item.master_account_id), follower = data.value.accounts.find(account => account.id === item.follower_account_id);
-    const source = reportSourceForAccount(master);
-    return source && source === reportSourceForAccount(follower) ? source : null;
+    if (master?.mode === 'paper' && follower?.mode === 'paper') return 'paper';
+    return ['terminal_demo', 'terminal_pending', 'ctrader_demo'].includes(master?.mode) && ['terminal_demo', 'terminal_pending', 'ctrader_demo'].includes(follower?.mode) ? reportSourceForTarget(follower) : null;
+};
+const reportSourceForAccount = item => {
+    if (!terminalNettingAccount(item) || data.value.rules.some(copyRule => copyRule.follower_account_id === item.id)) return reportSourceForTarget(item);
+    const sources = [...new Set(data.value.rules.filter(copyRule => copyRule.master_account_id === item.id).map(reportSourceForRule).filter(Boolean))];
+    return sources.length === 1 ? sources[0] : sources.length ? 'terminals' : 'netting';
 };
 const rulePairSource = computed(() => reportSourceForRule(rule));
 const rulePairPauses = computed(() => {
@@ -399,16 +483,21 @@ const rulePairPauses = computed(() => {
     }
     return messages.length ? messages : ['Non risultano pause nelle impostazioni caricate.'];
 });
-const demoRule = computed(() => ruleMaster.value?.mode === 'ctrader_demo');
-const terminalRule = computed(() => ruleMaster.value?.mode === 'terminal_demo');
-const terminalMappingPair = computed(() => terminalRule.value && data.value.accounts.some(a => a.id === Number(rule.follower_account_id) && a.mode === 'terminal_demo'));
-const ctraderMappingPair = computed(() => demoRule.value && !!ruleMaster.value.ctrader_connection_id && data.value.accounts.some(a => a.id === Number(rule.follower_account_id) && a.mode === 'ctrader_demo' && a.ctrader_connection_id === ruleMaster.value.ctrader_connection_id));
-const brokerMappingRule = computed(() => terminalRule.value || demoRule.value);
-const brokerMappingPair = computed(() => terminalMappingPair.value || ctraderMappingPair.value);
+const demoRule = computed(() => ruleFollower.value?.mode === 'ctrader_demo');
+const terminalRule = computed(() => ruleFollower.value?.mode === 'terminal_demo');
+const terminalMappingPair = computed(() => ruleMaster.value?.mode === 'terminal_demo' && ruleFollower.value?.mode === 'terminal_demo');
+const ctraderMappingPair = computed(() => ruleMaster.value?.mode === 'ctrader_demo' && ruleFollower.value?.mode === 'ctrader_demo' && !!ruleMaster.value.ctrader_connection_id && ruleFollower.value.ctrader_connection_id === ruleMaster.value.ctrader_connection_id);
+const pendingDraftRestricted = computed(() => openingDraft.limited || !!ruleRiskPolicyValue.value || !!ruleFollower.value?.risk_limits);
+const brokerMappingRule = computed(() => ['terminal_demo', 'ctrader_demo'].includes(ruleMaster.value?.mode) || ['terminal_demo', 'ctrader_demo'].includes(ruleFollower.value?.mode));
+const brokerMappingPair = computed(() => terminalMappingPair.value || ctraderMappingPair.value || (['terminal_demo', 'ctrader_demo'].includes(ruleMaster.value?.mode) && ['terminal_demo', 'ctrader_demo'].includes(ruleFollower.value?.mode) && ruleMaster.value.mode !== ruleFollower.value.mode));
+const ruleRiskEnvironmentError = computed(() => !ruleRiskPolicyValue.value ? '' : !brokerMappingPair.value ? 'Questo dimensionamento richiede due conti demo compatibili.' : ruleRiskPolicyValue.value.mode === 'risk_percent' && !terminalRule.value ? 'La percentuale con SL è disponibile con un follower MT4/MT5 dotato di dati verificati.' : ruleRiskPolicyValue.value.mode === 'equity_proportional' && (!ruleMaster.value.currency || ruleMaster.value.currency !== ruleFollower.value.currency) ? 'Il rapporto equity richiede due conti nella stessa valuta.' : '');
 const ruleMappingLocked = computed(() => !!ruleMappingOptions.value?.mapping_locked);
 const ruleMappingRows = computed(() => rule.symbols.map(canonical => ruleMappingOptions.value?.symbols.find(item => item.canonical === canonical) || { canonical, master_symbols: [], follower_symbols: [] }));
 const comparableContract = value => { const [whole, fraction = ''] = String(value).split('.'); return `${whole.replace(/^0+(?=\d)/, '')}.${fraction.replace(/0+$/, '')}`; };
 const ruleMappingPairCompatible = row => {
+    if (!ruleMappingDraft[row.canonical]) return false;
+    if (Array.isArray(row.compatible_pairs)) return row.compatible_pairs.some(pair => pair && pair.master === ruleMappingDraft[row.canonical].master && pair.follower === ruleMappingDraft[row.canonical].follower);
+    if (!symbols.includes(row.canonical)) return false;
     const master = row.master_symbols.find(symbol => symbol.name === ruleMappingDraft[row.canonical].master), follower = row.follower_symbols.find(symbol => symbol.name === ruleMappingDraft[row.canonical].follower);
     if (!master || !follower) return false;
     if (ctraderMappingPair.value && master.name === row.canonical && follower.name === row.canonical) return true;
@@ -444,8 +533,9 @@ const rulePreviewDetails = {
 };
 const rulePreviewMasterMicros = computed(() => fixedVolumeMicros(rulePreviewMasterLots.value.trim()));
 const rulePreviewInputError = computed(() => {
+    if (ruleRiskPolicyValue.value || ruleRiskPolicyError.value) return 'L’anteprima del volume è disponibile per moltiplicatore e lotto fisso. I dimensionamenti economici richiedono dati verificati al momento dell’apertura.';
     if (!ruleMaster.value || !ruleFollower.value || Number(rule.master_account_id) === Number(rule.follower_account_id)) return 'Seleziona due conti distinti prima di calcolare.';
-    if (!symbols.includes(rulePreviewSymbol.value) || !rule.symbols.includes(rulePreviewSymbol.value)) return 'Scegli un simbolo presente nel filtro della regola.';
+    if (!validSymbolName(rulePreviewSymbol.value) || !rule.symbols.includes(rulePreviewSymbol.value) || ruleSymbolsError.value) return 'Scegli un simbolo valido presente nel filtro della regola.';
     if (rulePreviewMasterMicros.value === null) return 'Inserisci un volume campione maggiore di zero, fino a 100 lotti e con al massimo 6 decimali.';
     const multiplier = Number(rule.multiplier), bps = Math.round(multiplier * 10000);
     if (!Number.isFinite(multiplier) || bps < 1 || bps > 100000 || Math.abs(multiplier * 10000 - bps) >= 0.0000001 || fixedSizingError.value) return 'Verifica il dimensionamento della bozza prima di calcolare.';
@@ -468,7 +558,7 @@ const previewAmount = value => { const [whole, fraction = ''] = value.split('.')
 function validRulePreview(value, expectedSymbol) {
     if (!value || typeof value !== 'object' || !previewDate(value.generated_at) || !['paper', 'terminals', 'ctrader', null].includes(value.source)
         || !['calculated', 'unavailable'].includes(value.state) || (value.specifications_as_of !== null && !previewDate(value.specifications_as_of))
-        || value.symbol?.canonical !== expectedSymbol || !['master', 'follower'].every(side => typeof value.symbol[side] === 'string' && new RegExp(`^${expectedSymbol}[A-Za-z0-9_.#-]{0,34}$`).test(value.symbol[side]))) return false;
+        || value.symbol?.canonical !== expectedSymbol || !['master', 'follower'].every(side => validSymbolName(value.symbol[side]))) return false;
     if (value.state === 'unavailable') return value.volume === null && ['unsupported_pair', 'connection_unavailable', 'specifications_unavailable', 'specifications_stale', 'mapping_mismatch', 'master_volume_not_representable', 'invalid_symbol_specifications', 'sizing_unavailable'].includes(value.detail_code);
     const volume = value.volume, native = volume?.native;
     const positiveLot = key => /[1-9]/.test(volume[key]) || (value.source === 'ctrader' && native?.unit === 'ctrader_cents' && volume.lots_truncated === true && previewInteger(native[key]) && /[1-9]/.test(native[key]));
@@ -498,8 +588,8 @@ async function calculateRulePreview() {
 }
 const ruleMappingSummary = copyRule => Object.entries(copyRule.symbol_mappings || {}).filter(([canonical, mapping]) => copyRule.symbols.includes(canonical) && (mapping.master !== canonical || mapping.follower !== canonical)).map(([canonical, mapping]) => `${canonical}: ${mapping.master} → ${mapping.follower}`);
 const followers = computed(() => data.value.accounts.filter(a => {
-    if (!ruleMaster.value || a.id === Number(rule.master_account_id) || data.value.rules.some(r => r.follower_account_id === a.id || r.master_account_id === a.id)) return false;
-    return a.mode === ruleMaster.value.mode && (a.mode !== 'ctrader_demo' || a.ctrader_connection_id === ruleMaster.value.ctrader_connection_id);
+    if (!ruleMaster.value || (a.account_type === 'NETTED' && !permittedNettingFollower(a)) || a.id === Number(rule.master_account_id) || data.value.rules.some(r => r.follower_account_id === a.id || r.master_account_id === a.id)) return false;
+    return ruleMaster.value.mode === 'paper' ? a.mode === 'paper' : ['terminal_demo', 'ctrader_demo'].includes(a.mode) && (ruleMaster.value.mode !== 'ctrader_demo' || a.mode !== 'ctrader_demo' || a.ctrader_connection_id === ruleMaster.value.ctrader_connection_id);
 }));
 const heartbeatFresh = computed(() => {
     const heartbeat = ctrader.value.connection?.last_heartbeat_at;
@@ -509,8 +599,8 @@ const unresolvedCommands = computed(() => (ctrader.value.commands || []).filter(
 const modeLabel = mode => ({ ctrader_demo: 'CTRADER DEMO', terminal_demo: 'TERMINALE DEMO', terminal_pending: 'IN ATTESA DEL TERMINALE', paper: 'PAPER' }[mode] || 'DA VERIFICARE');
 const ruleAccountLabel = a => a.name + (a.mode === 'ctrader_demo' ? ' · cTrader demo' : a.mode === 'terminal_demo' ? ` · ${a.platform.toUpperCase()} demo` : '');
 const commandStatus = { queued: 'In coda', prepared: 'Preparato', submitting: 'Invio in corso', dispatched: 'Consegnato al terminale', submitted: 'Inviato', accepted: 'Accettato', partially_filled: 'Eseguito in parte', filled: 'Eseguito', unknown: 'Esito da verificare', rejected: 'Rifiutato', cancelled: 'Annullato', superseded: 'Sostituito', retry_requested: 'Rivalutazione richiesta' };
-const copyStatus = { observing: 'In osservazione', open: 'Aperta', closed: 'Chiusa', externally_closed: 'Chiusa sul broker', ignored: 'Esclusa', rejected: 'Rifiutata', blocked: 'Bloccata', unknown: 'Da verificare', needs_review: 'Verifica richiesta', source_increased: 'Incremento master non copiato' };
-const commandKind = { open: 'Apertura', close: 'Chiusura', amend: 'Modifica SL/TP' };
+const copyStatus = { observing: 'In osservazione', open: 'Aperta', pending_order: 'Ordine pendente', closed: 'Chiusa', externally_closed: 'Chiusa sul broker', ignored: 'Esclusa', rejected: 'Rifiutata', blocked: 'Bloccata', unknown: 'Da verificare', needs_review: 'Verifica richiesta', source_increased: 'Incremento master non copiato' };
+const commandKind = { open: 'Apertura', close: 'Chiusura', amend: 'Modifica SL/TP', pending_amend: 'Modifica ordine pendente', pending_cancel: 'Annullamento ordine pendente' };
 const connectionStatus = { connected: 'Autorizzazione attiva', disconnected: 'Disconnesso', error: 'Intervento richiesto', revoked: 'Autorizzazione rimossa' };
 const terminalStatus = link => {
     if (link.status === 'revoked') return 'Revocato';
@@ -523,6 +613,7 @@ const terminalStatus = link => {
 const terminalUncertainCommands = computed(() => terminals.value.commands.filter(command => ['unknown', 'dispatched'].includes(command.status)));
 const reason = { global_pause: 'Copia sospesa', rule_disabled: 'Regola disattivata', account_paused: 'Conto sospeso', symbol_filtered: 'Simbolo escluso', below_minimum_volume: 'Volume inferiore al minimo', max_order_exceeded: 'Limite per ordine superato', max_exposure_exceeded: 'Esposizione massima superata', no_open_position: 'Nessuna posizione copiata', billing_trade_limit: 'Quota mensile di aperture raggiunta', billing_pair_limit: 'Coppia di copia non inclusa nel piano' };
 Object.assign(reason, { max_symbol_exposure_exceeded: 'Esposizione massima per simbolo superata', symbol_exposure_limit_invalid: 'Limite di esposizione per simbolo da verificare' });
+Object.assign(reason, { risk_configuration_invalid: 'Configurazione dei limiti economici da verificare', risk_snapshot_unavailable: 'Dati economici aggiornati del follower non disponibili', risk_master_snapshot_unavailable: 'Dati economici aggiornati del master non disponibili', risk_currency_conversion_unavailable: 'Conversione tra le valute dei conti non disponibile', risk_equity_non_positive: 'Equity non positiva: dimensionamento sospeso', risk_symbol_economics_unavailable: 'Valutazione economica verificata dello strumento non disponibile', risk_stop_loss_required: 'Stop loss richiesto sull’operazione master', risk_stop_loss_invalid: 'Stop loss dell’operazione master non valido', min_free_margin_breached: 'Margine libero inferiore al minimo configurato', min_margin_level_breached: 'Livello di margine inferiore al minimo configurato', max_floating_loss_exceeded: 'Perdita flottante oltre il limite configurato', max_trade_risk_exceeded: 'Rischio stimato per operazione oltre il limite configurato', source_snapshot_unavailable: 'Dati aggiornati del conto master non disponibili' });
 Object.assign(reason, { direction_filtered: 'Direzione esclusa dalla regola', outside_trading_schedule: 'Apertura fuori dalle fasce UTC', opening_policy_invalid: 'Filtri delle aperture non validi: verifica la regola' });
 Object.assign(reason, { max_open_positions_exceeded: 'Limite di posizioni contemporanee raggiunto', invalid_position_limit_configuration: 'Limite posizioni non valido: verifica il conto' });
 Object.assign(reason, { invalid_sizing_configuration: 'Dimensionamento non valido: verifica la regola', configuration_changed: 'Configurazione cambiata prima dell’invio' });
@@ -542,6 +633,7 @@ const monitoringIssues = {
     terminal_trading_disabled: 'Trading disabilitato nel terminale',
     terminal_broker_disconnected: 'Broker non connesso: controlla la connessione nel terminale',
     terminal_uncertain_commands: 'Comandi MetaTrader con esito da riconciliare',
+    terminal_netting_quarantined: 'Posizione netting da verificare prima di nuove aperture',
     ctrader_uncertain_commands: 'Comandi cTrader con esito da riconciliare',
     terminal_pending_stale: 'Comandi MetaTrader in attesa prolungata',
     ctrader_pending_stale: 'Comandi cTrader in attesa prolungata',
@@ -621,6 +713,8 @@ watch(() => user.value?.id, (value, previous) => {
         configurationSessionVersion++; configurationFormVersion++; configurationToggleConflicts.clear();
         clearRuleTemplates();
         clearRulePreview();
+        clearRuleSymbolDraft();
+        resetAccountRisk(); savedAccountRiskLimits.value = null;
         captureConfiguration(accountConfiguration, null); captureConfiguration(ruleConfiguration, null);
         setupSessionVersion++; setupRequestVersion++; setupGuide.value = null; setupLoading.value = false; setupError.value = ''; setupSource.value = 'paper';
         executions.value = []; nextExecutions.value = null;
@@ -640,23 +734,28 @@ watch(() => user.value?.id, (value, previous) => {
 watch(recoveryLogin, () => { challenge.code = ''; challenge.recovery_code = ''; });
 watch(useFactorRecovery, () => { factorCode.value = ''; factorRecovery.value = ''; });
 watch(passwordUsesRecovery, () => { securityPassword.code = ''; securityPassword.recovery_code = ''; });
-watch(() => [panel.value, rule.master_account_id, rule.follower_account_id, user.value?.id, editId.value], () => { void loadRuleMappingOptions(); });
+watch(() => [panel.value, rule.master_account_id, rule.follower_account_id, user.value?.id, editId.value, ruleMappingFormVersion.value], () => { void loadRuleMappingOptions(); });
 watch(rulePreviewFingerprint, () => { invalidateRulePreview(true); }, { flush: 'sync' });
-watch(() => [...rule.symbols], () => { if (!rule.symbols.includes(rulePreviewSymbol.value)) rulePreviewSymbol.value = rule.symbols.find(symbol => symbols.includes(symbol)) || ''; }, { flush: 'sync' });
+watch(() => [...rule.symbols], () => { for (const canonical of rule.symbols) ensureRuleMappingDraft(canonical); if (!rule.symbols.includes(rulePreviewSymbol.value)) rulePreviewSymbol.value = rule.symbols.find(validSymbolName) || ''; }, { flush: 'sync' });
 async function loadRuleMappingOptions() {
     const version = ++ruleMappingRequestVersion;
     ruleMappingOptions.value = null; ruleMappingLoading.value = false; ruleMappingError.value = '';
-    for (const canonical of symbols) Object.assign(ruleMappingDraft[canonical], { master: '', follower: '' });
+    for (const canonical of [...new Set([...symbols, ...rule.symbols, ...Object.keys(savedRuleMappings.value)])]) ensureRuleMappingDraft(canonical);
+    for (const canonical of Object.keys(ruleMappingDraft)) Object.assign(ruleMappingDraft[canonical], { master: '', follower: '' });
     if (panel.value !== 'rule' || !brokerMappingPair.value || !user.value) return;
-    const ownerId = user.value.id, masterId = Number(rule.master_account_id), followerId = Number(rule.follower_account_id);
-    const current = () => version === ruleMappingRequestVersion && panel.value === 'rule' && user.value?.id === ownerId && Number(rule.master_account_id) === masterId && Number(rule.follower_account_id) === followerId;
+    const ownerId = user.value.id, masterId = Number(rule.master_account_id), followerId = Number(rule.follower_account_id), context = configurationContext('rule', editId.value);
+    const current = () => version === ruleMappingRequestVersion && context.formCurrent() && user.value?.id === ownerId && Number(rule.master_account_id) === masterId && Number(rule.follower_account_id) === followerId;
     ruleMappingLoading.value = true;
     try {
         const result = await api(`/symbol-mappings?master_account_id=${masterId}&follower_account_id=${followerId}`);
         if (!current()) return;
+        if (!result || typeof result.supported !== 'boolean' || !Array.isArray(result.symbols) || result.symbols.some(row => !row || !validSymbolName(row.canonical) || !Array.isArray(row.master_symbols) || !Array.isArray(row.follower_symbols)
+            || [...row.master_symbols, ...row.follower_symbols].some(item => !item || !validSymbolName(item.name))
+            || (Object.hasOwn(row, 'compatible_pairs') && (!Array.isArray(row.compatible_pairs) || row.compatible_pairs.some(pair => !pair || !validSymbolName(pair.master) || !validSymbolName(pair.follower) || !row.master_symbols.some(item => item.name === pair.master) || !row.follower_symbols.some(item => item.name === pair.follower)))))) throw new Error('Dati dei simboli non disponibili.');
         ruleMappingOptions.value = result;
         if (!result.supported) { ruleMappingError.value = 'Il mapping non è disponibile per questa coppia di conti.'; return; }
-        for (const canonical of symbols) {
+        for (const canonical of [...new Set([...rule.symbols, ...Object.keys(savedRuleMappings.value), ...result.symbols.map(item => item.canonical)])].filter(validSymbolName)) {
+            ensureRuleMappingDraft(canonical);
             const row = result.symbols.find(item => item.canonical === canonical);
             for (const side of ['master', 'follower']) ruleMappingDraft[canonical][side] = savedRuleMappings.value[canonical]?.[side] || (row?.[`${side}_symbols`].some(symbol => symbol.name === canonical) ? canonical : '');
         }
@@ -1230,25 +1329,28 @@ async function logout() { await run(async () => { clearAccountSecrets(); alertsL
 function showPanel(type, item = null) {
     if (type === 'event' && user.value?.admin_copy_paused) return;
     configurationFormVersion++;
+    ruleMappingFormVersion.value++;
     clearRuleTemplates();
     clearRulePreview();
+    clearRuleSymbolDraft();
     if (type === 'account') captureConfiguration(accountConfiguration, item);
     if (type === 'rule') captureConfiguration(ruleConfiguration, item);
     panel.value = type; editId.value = item?.id || null; error.value = ''; success.value = '';
-    if (type === 'account') { savedPositionLimit.value = item?.max_open_positions ?? null; savedSymbolExposureLimit.value = item?.max_symbol_exposure_micros ?? null; Object.assign(account, { name: item?.name || '', platform: item?.platform || 'mt5', broker: item?.broker || '', login: item?.login || '', mode: item?.mode || 'paper', maxOrder: (item?.max_order_micros ?? 1000000) / 1000000, maxExposure: (item?.max_exposure_micros ?? 5000000) / 1000000, maxOpenPositions: savedPositionLimit.value == null ? '' : String(savedPositionLimit.value), maxSymbolExposure: savedSymbolExposureLimit.value === null ? '' : volumeLimitText(savedSymbolExposureLimit.value) || String(savedSymbolExposureLimit.value) }); }
-    if (type === 'rule') { savedRuleMappings.value = JSON.parse(JSON.stringify(item?.symbol_mappings || {})); loadOpeningDraft(item?.opening_policy); savedFixedVolume.value = item?.fixed_volume_micros ?? null; Object.assign(ruleSizing, { mode: savedFixedVolume.value === null ? 'multiplier' : 'fixed', fixedLots: savedFixedVolume.value === null ? '0.10' : fixedLotsText(savedFixedVolume.value) }); Object.assign(rule, { master_account_id: item?.master_account_id || '', follower_account_id: item?.follower_account_id || '', multiplier: (item?.multiplier_bps ?? 10000) / 10000, symbols: [...(item?.symbols || symbols)] }); rulePreviewSymbol.value = rule.symbols.find(symbol => symbols.includes(symbol)) || ''; }
+    if (type === 'account') { savedPositionLimit.value = item?.max_open_positions ?? null; savedSymbolExposureLimit.value = item?.max_symbol_exposure_micros ?? null; Object.assign(account, { name: item?.name || '', platform: item?.platform || 'mt5', broker: item?.broker || '', login: item?.login || '', mode: item?.mode || 'paper', currency: item?.currency || (!item ? 'EUR' : ''), maxOrder: (item?.max_order_micros ?? 1000000) / 1000000, maxExposure: (item?.max_exposure_micros ?? 5000000) / 1000000, maxOpenPositions: savedPositionLimit.value == null ? '' : String(savedPositionLimit.value), maxSymbolExposure: savedSymbolExposureLimit.value === null ? '' : volumeLimitText(savedSymbolExposureLimit.value) || String(savedSymbolExposureLimit.value) }); loadAccountRisk(item); }
+    if (type === 'rule') { savedRuleMappings.value = JSON.parse(JSON.stringify(item?.symbol_mappings || {})); loadOpeningDraft(item?.opening_policy); loadRuleSizing(item); Object.assign(rule, { master_account_id: item?.master_account_id || '', follower_account_id: item?.follower_account_id || '', multiplier: (item?.multiplier_bps ?? 10000) / 10000, symbols: [...(item?.symbols || symbols)] }); rulePreviewSymbol.value = rule.symbols.find(validSymbolName) || ''; }
     if (type === 'event') Object.assign(event, { master_account_id: paperMasters.value[0]?.id || '', position_ref: `paper-${Date.now()}`, symbol: 'EURUSD', side: 'buy', lots: 0.1 });
     if (type === 'terminal') Object.assign(terminal, { name: '', platform: 'mt5', login: '', server: '', maxOrder: 1, maxExposure: 5 });
     if (type === 'billing-plan') Object.assign(billingPlan, { code: item?.code || '', name: item?.name || '', currency: item?.currency || 'eur', monthlyPrice: item ? (item.monthly_price_cents / 100).toFixed(2) : '', maxPairs: item?.max_copy_pairs || 1, monthlyTrades: item?.monthly_trade_limit ?? 60, unlimited: !!item && item.monthly_trade_limit == null, active: item?.active ?? false, stripePrice: item?.stripe_price_id || '', paypalPlan: item?.paypal_plan_id || '', bancasellaEnabled: item?.bancasella_enabled ?? false });
 }
 async function saveAccount() {
-    if (positionLimitError.value || symbolExposureError.value || configurationBlocked.value) return;
+    if (positionLimitError.value || symbolExposureError.value || accountRiskError.value || configurationBlocked.value) return;
     const id = editId.value, version = accountConfiguration.version, context = configurationContext('account', id);
     let persisted = false;
     await run(async () => {
         const limits = { max_order_micros: Math.round(account.maxOrder * 1000000), max_exposure_micros: Math.round(account.maxExposure * 1000000) };
         if (positionLimitValue.value !== savedPositionLimit.value) limits.max_open_positions = positionLimitValue.value;
         if (symbolExposureValue.value !== savedSymbolExposureLimit.value) limits.max_symbol_exposure_micros = symbolExposureValue.value;
+        if (JSON.stringify(accountRiskLimitsValue.value) !== JSON.stringify(savedAccountRiskLimits.value)) limits.risk_limits = accountRiskLimitsValue.value;
         try {
             await api(id ? `/accounts/${id}` : '/accounts', id ? 'PATCH' : 'POST', id ? { ...limits, ...configurationExpected(version) } : { name: account.name, platform: account.platform, broker: account.broker, login: account.login, ...limits });
             if (!context.formCurrent()) return false;
@@ -1265,13 +1367,14 @@ async function saveAccount() {
     }, id ? 'Limiti del conto salvati.' : 'Conto paper salvato.');
 }
 async function saveRule() {
-    if (!ruleMappingValid.value || openingPolicyError.value || fixedSizingError.value || configurationBlocked.value) return;
+    if (!ruleMappingValid.value || openingPolicyError.value || fixedSizingError.value || ruleRiskPolicyError.value || ruleRiskEnvironmentError.value || ruleNettingError.value || ruleSymbolsError.value || configurationBlocked.value) return;
     const id = editId.value, version = ruleConfiguration.version, context = configurationContext('rule', id);
     let persisted = false;
     await run(async () => {
         const config = { multiplier_bps: Math.round(rule.multiplier * 10000), symbols: rule.symbols };
         const fixed = ruleSizing.mode === 'fixed' ? fixedVolumeMicros(ruleSizing.fixedLots) : null;
         if ((!editId.value && fixed !== null) || (editId.value && fixed !== savedFixedVolume.value)) config.fixed_volume_micros = fixed;
+        if (JSON.stringify(ruleRiskPolicyValue.value) !== JSON.stringify(savedRuleRiskPolicy.value)) config.risk_policy = ruleRiskPolicyValue.value;
         if (!editId.value || forcedOpeningPolicyReset.value || JSON.stringify(openingPolicyValue.value) !== JSON.stringify(savedOpeningPolicy.value)) config.opening_policy = openingPolicyValue.value;
         const mappings = draftRuleMappings();
         if (mappings !== undefined) config.symbol_mappings = mappings;
@@ -1418,7 +1521,8 @@ onUnmounted(() => { clearAccountSecrets(); reset.token = ''; verificationLink.va
                 <section v-if="page === 'setup-guide'" class="surface" aria-label="Percorso di configurazione">
                     <div class="section-heading"><div><h2>Un percorso per la tua prima copia</h2><p>Ogni passaggio apre la sezione in cui puoi completare la configurazione.</p></div><button class="btn btn-outline-secondary btn-sm" :disabled="busy || setupLoading" @click="loadSetupGuide">{{ setupLoading ? 'Verifica in corso…' : 'Aggiorna guida' }}</button></div>
                     <div class="px-4 pb-4">
-                        <label class="field mb-3">Percorso della guida<select v-model="setupSource" class="form-select" aria-label="Percorso della guida" :disabled="busy" @change="loadSetupGuide"><option value="paper">Paper — copia simulata</option><option value="terminals">MT4 / MT5 demo</option><option value="ctrader">cTrader demo</option></select></label>
+                        <label class="field mb-3">Percorso della guida<select v-model="setupSource" class="form-select" aria-label="Percorso della guida" :disabled="busy" @change="loadSetupGuide"><option value="paper">Paper — copia simulata</option><option value="terminals">Follower MT4 / MT5 demo</option><option value="ctrader">Follower cTrader demo</option></select></label>
+                        <p class="help-text">Il percorso demo segue il motore del follower. Il master può usare l’altro connettore o essere netting; il suo accesso in sola lettura non richiede l’abilitazione al trading.</p>
                         <p class="help-text mb-0">La guida usa la configurazione e lo storico salvati. Il completamento riguarda i passaggi elencati; verifica gli esiti e lo stato dei collegamenti nel Monitoraggio.</p>
                     </div>
                     <div v-if="setupError" class="alert alert-warning mx-4" role="alert">{{ setupError }}<span v-if="setupGuide" class="d-block mt-1">Resta visibile l’ultima verifica riuscita.</span></div>
@@ -1442,7 +1546,7 @@ onUnmounted(() => { clearAccountSecrets(); reset.token = ''; verificationLink.va
                 <template v-if="page === 'cockpit'">
                     <div class="stats-grid"><div class="stat-card"><span>Conti configurati<i aria-hidden="true" class="bi bi-wallet2"></i></span><strong>{{ data.stats.accounts }}</strong><small>MT4, MT5, cTrader e paper</small></div><div class="stat-card"><span>Regole attive<i aria-hidden="true" class="bi bi-diagram-3"></i></span><strong>{{ data.stats.active_rules }}</strong><small>Collegamenti master / follower</small></div><div class="stat-card"><span>Posizioni aperte<i aria-hidden="true" class="bi bi-bar-chart-line"></i></span><strong>{{ data.stats.open_positions }}</strong><small>Posizioni simulate sui follower</small></div><div class="stat-card"><span>In elaborazione<i aria-hidden="true" class="bi bi-hourglass-split"></i></span><strong>{{ data.stats.pending }}</strong><small>{{ data.stats.simulated }} simulate · {{ data.stats.rejected }} rifiutate</small></div></div>
                     <div class="control-strip"><div class="control-icon" :class="{ paused: user.copy_paused || user.admin_copy_paused }"><i aria-hidden="true" :class="`bi bi-${user.copy_paused || user.admin_copy_paused ? 'pause' : 'play'}-fill`"></i></div><div><strong>{{ user.admin_copy_paused ? 'Nuove aperture sospese dall’amministrazione' : user.copy_paused ? 'Nuove aperture sospese' : hasDemoAccounts ? 'Copia paper e demo abilitata' : 'Copia paper abilitata' }}</strong><p>Le chiusure restano consentite anche durante la sospensione.</p></div><button class="btn btn-outline-secondary ms-auto" :disabled="busy || user.admin_copy_paused" @click="togglePause">{{ user.copy_paused ? 'Riprendi copia' : 'Sospendi aperture' }}</button></div>
-                    <section class="surface"><div class="section-heading"><div><h2>La tua rete di copia</h2><p>Dal conto master ai tuoi follower.</p></div><button class="btn btn-outline-secondary btn-sm" @click="showPanel('rule')">Aggiungi regola</button></div><div v-if="!data.rules.length" class="empty-state"><i aria-hidden="true" class="bi bi-diagram-3"></i><h3>La tua prima connessione parte da qui.</h3><p>Aggiungi almeno due conti paper e collega un master a un follower.</p><button class="btn btn-primary" @click="showPanel(data.accounts.length < 2 ? 'account' : 'rule')">{{ data.accounts.length < 2 ? 'Aggiungi un conto' : 'Configura la copia' }}</button></div><div v-for="r in data.rules" :key="r.id" class="network-row"><div class="account-node"><span class="platform-icon">M</span><div><small>MASTER</small><strong>{{ accountName(r.master_account_id) }}</strong></div></div><div class="network-link"><span :class="['status-tag', r.enabled ? 'enabled' : 'disabled']">{{ r.enabled ? 'Abilitata' : 'Sospesa' }} · {{ r.fixed_volume_micros == null ? '×' + (r.multiplier_bps / 10000).toFixed(2) : sizingSummary(r) }}</span><div class="connection-line"></div></div><div class="account-node"><span class="platform-icon follower-icon">F</span><div><small>FOLLOWER</small><strong>{{ accountName(r.follower_account_id) }}</strong></div></div><button class="icon-btn" aria-label="Modifica regola" @click="showPanel('rule', r)"><i aria-hidden="true" class="bi bi-sliders"></i></button></div></section>
+                    <section class="surface"><div class="section-heading"><div><h2>La tua rete di copia</h2><p>Dal conto master ai tuoi follower.</p></div><button class="btn btn-outline-secondary btn-sm" @click="showPanel('rule')">Aggiungi regola</button></div><div v-if="!data.rules.length" class="empty-state"><i aria-hidden="true" class="bi bi-diagram-3"></i><h3>La tua prima connessione parte da qui.</h3><p>Aggiungi almeno due conti paper e collega un master a un follower.</p><button class="btn btn-primary" @click="showPanel(data.accounts.length < 2 ? 'account' : 'rule')">{{ data.accounts.length < 2 ? 'Aggiungi un conto' : 'Configura la copia' }}</button></div><div v-for="r in data.rules" :key="r.id" class="network-row"><div class="account-node"><span class="platform-icon">M</span><div><small>MASTER</small><strong>{{ accountName(r.master_account_id) }}</strong></div></div><div class="network-link"><span :class="['status-tag', r.enabled ? 'enabled' : 'disabled']">{{ r.enabled ? 'Abilitata' : 'Sospesa' }} · {{ r.risk_policy ? sizingSummary(r) : r.fixed_volume_micros == null ? '×' + (r.multiplier_bps / 10000).toFixed(2) : sizingSummary(r) }}</span><div class="connection-line"></div></div><div class="account-node"><span class="platform-icon follower-icon">F</span><div><small>FOLLOWER</small><strong>{{ accountName(r.follower_account_id) }}</strong></div></div><button class="icon-btn" aria-label="Modifica regola" @click="showPanel('rule', r)"><i aria-hidden="true" class="bi bi-sliders"></i></button></div></section>
                     <section class="surface"><div class="section-heading"><div><h2>Posizioni paper aperte</h2><p>La chiusura master si propaga a tutti i follower coinvolti.</p></div><button class="btn btn-primary btn-sm" :disabled="busy || user.admin_copy_paused" @click="showPanel('event')">Simula apertura</button></div><div v-if="!data.positions.length" class="compact-empty">Nessuna posizione aperta. Simula un trade dopo aver configurato una regola.</div><div v-else class="table-responsive"><table class="table"><thead><tr><th>Riferimento</th><th>Follower</th><th>Simbolo</th><th>Lato</th><th>Lotti</th><th></th></tr></thead><tbody><tr v-for="p in data.positions" :key="p.id"><td>{{ p.position_ref }}</td><td>{{ accountName(p.follower_account_id) }}</td><td class="fw-semibold">{{ p.symbol }}</td><td>{{ p.side.toUpperCase() }}</td><td>{{ lots(p.volume_micros) }}</td><td><button class="btn btn-sm btn-outline-secondary" :disabled="busy" @click="closePosition(p)">Chiudi master</button></td></tr></tbody></table></div></section>
                 </template>
                 
@@ -1490,8 +1594,8 @@ onUnmounted(() => { clearAccountSecrets(); reset.token = ''; verificationLink.va
                     <section class="surface terminal-overview">
                         <div class="section-heading"><div><h2>Collegamenti MetaTrader demo</h2><p>Un Expert Advisor per terminale. Le password del broker restano in MetaTrader.</p></div><button class="btn btn-primary" @click="showPanel('terminal')"><i aria-hidden="true" class="bi bi-plus-lg me-2"></i>Aggiungi terminale demo</button></div>
                         <div class="terminal-install">
-                            <div><span class="eyebrow">INSTALLAZIONE DELL’AGENTE</span><h3>Collega MT4 e MT5 al tuo cockpit.</h3><ol><li>Crea il collegamento indicando login e server esatti del conto demo.</li><li>Salva il token mostrato una sola volta e scarica il sorgente per la piattaforma.</li><li>Conserva in Experts/Duplikat le cartelle common e mt4 o mt5, poi compila il sorgente in MetaEditor.</li><li>Avvia l’EA su un grafico demo. Configura URL HTTPS di Duplikat e token, abilita WebRequest per quel dominio e il trading degli Expert Advisor.</li></ol><p>Il terminale deve restare aperto e connesso, sul PC o su un VPS Windows. MT5 richiede un conto hedged. I conti live sono esclusi.</p></div>
-                            <div class="terminal-downloads"><strong>Sorgenti da compilare</strong><a class="btn btn-outline-secondary" href="/api/v1/terminals/download/mt4" download>Scarica EA MT4 (.mq4)</a><a class="btn btn-outline-secondary" href="/api/v1/terminals/download/mt5" download>Scarica EA MT5 (.mq5)</a><a class="btn btn-outline-secondary" href="/api/v1/terminals/download/common" download>Scarica include comune (.mqh)</a><small>Il download fornisce codice sorgente, non un eseguibile già compilato o un collegamento verificato con il broker.</small></div>
+                            <div><span class="eyebrow">INSTALLAZIONE DELL’AGENTE</span><h3>Collega MT4 e MT5 al tuo cockpit.</h3><ol><li>Crea il collegamento indicando login e server esatti del conto demo.</li><li>Salva il token mostrato una sola volta e scarica il sorgente per la piattaforma.</li><li>Conserva in Experts/Duplikat le cartelle common e mt4 o mt5. Inserisci DuplikatBridge.mqh, DuplikatRisk.mqh e DuplikatNetting.mqh nella cartella common, poi compila il sorgente in MetaEditor.</li><li>Avvia l’EA su un grafico demo. Configura URL HTTPS di Duplikat e token, abilita WebRequest per quel dominio e il trading degli Expert Advisor.</li></ol><p>Il terminale deve restare aperto e connesso, sul PC o su un VPS Windows. MT5 supporta master hedging e netting. I follower usano hedging oppure il modulo netting MT5, se disponibile sul server e con EnableNettingFollower abilitato nell’EA. I conti live sono esclusi.</p></div>
+                            <div class="terminal-downloads"><strong>Sorgenti da compilare</strong><a class="btn btn-outline-secondary" href="/api/v1/terminals/download/mt4" download>Scarica EA MT4 (.mq4)</a><a class="btn btn-outline-secondary" href="/api/v1/terminals/download/mt5" download>Scarica EA MT5 (.mq5)</a><a class="btn btn-outline-secondary" href="/api/v1/terminals/download/common" download>Scarica include comune (.mqh)</a><a class="btn btn-outline-secondary" href="/api/v1/terminals/download/risk" download>Scarica DuplikatRisk.mqh</a><a class="btn btn-outline-secondary" href="/api/v1/terminals/download/netting" download>Scarica DuplikatNetting.mqh</a><small>Il download fornisce codice sorgente, non un eseguibile già compilato o un collegamento verificato con il broker.</small></div>
                         </div>
                     </section>
                     <div v-if="terminalUncertainCommands.length" class="alert alert-warning" role="status">{{ terminalUncertainCommands.length }} comandi richiedono conferma o riconciliazione. Un esito incerto non viene reinviato automaticamente.</div>
@@ -1507,7 +1611,7 @@ onUnmounted(() => { clearAccountSecrets(); reset.token = ''; verificationLink.va
                     <section class="surface"><div class="section-heading"><div><h2>Comandi MetaTrader</h2><p>Rivaluta è disponibile solo per chiusure e modifiche esplicitamente rifiutate. Gli esiti incerti richiedono riconciliazione. Coda e conferma sono tempi misurati dal server; non rappresentano la sola esecuzione del broker.</p></div></div><div v-if="!terminals.commands.length" class="compact-empty">Nessun comando inviato ai terminali.</div><div v-else class="table-responsive"><table class="table"><thead><tr><th>Data</th><th>Azione</th><th>Lotti richiesti</th><th>Coda / conferma</th><th>Stato / dettaglio</th><th></th></tr></thead><tbody><tr v-for="command in terminals.commands" :key="command.id"><td>{{ time(command.created_at) }}</td><td>{{ commandKind[command.kind] || command.kind }}</td><td>{{ command.requested_volume_micros ? lots(command.requested_volume_micros) : '—' }}</td><td><span>Coda: {{ milliseconds(command.queue_wait_ms) }}</span><small class="d-block text-secondary">Conferma: {{ milliseconds(command.confirmation_ms) }}</small></td><td><span :class="['status-tag', command.status === 'filled' ? 'enabled' : command.status === 'rejected' || command.status === 'unknown' ? 'rejected' : 'disabled']">{{ commandStatus[command.status] || command.status }}</span><small v-if="command.error_code" class="d-block text-secondary mt-1">{{ reason[command.error_code] || command.error_code }}</small></td><td><button v-if="command.status === 'rejected' && ['close', 'amend'].includes(command.kind)" class="btn btn-outline-secondary btn-sm" :disabled="busy" @click="retryTerminalCommand(command)">Rivaluta</button></td></tr></tbody></table></div></section>
                 </template>
                 <section v-if="page === 'accounts'" class="surface"><div class="section-heading"><div><h2>I tuoi conti</h2><p>I conti paper usano specifiche simulate; i demo sono autorizzati tramite cTrader o gli Expert Advisor MT4/MT5.</p></div></div><div v-if="!data.accounts.length" class="empty-state"><i aria-hidden="true" class="bi bi-wallet2"></i><h3>Aggiungi il tuo primo conto.</h3><p>Non sono richieste credenziali broker per la simulazione.</p><button class="btn btn-primary" @click="showPanel('account')">Aggiungi conto paper</button></div><div v-else class="table-responsive"><table class="table"><thead><tr><th>Conto</th><th>Piattaforma / broker</th><th>Ambiente / stato</th><th>Limite ordine</th><th>Esposizione max.</th><th>Esposizione per simbolo</th><th>Posizioni max.</th><th>Azioni</th></tr></thead><tbody><tr v-for="a in data.accounts" :key="a.id"><td><strong>{{ a.name }}</strong><small class="d-block text-secondary">#{{ a.login }}</small></td><td>{{ a.platform.toUpperCase() }}<small class="d-block text-secondary">{{ a.broker }}</small></td><td><small class="account-mode-label">{{ modeLabel(a.mode) }}</small><span :class="['status-tag', a.status === 'active' ? 'enabled' : 'disabled']">{{ a.status === 'active' ? 'Abilitato' : 'Sospeso' }}</span></td><td>{{ lots(a.max_order_micros) }} lotti</td><td>{{ lots(a.max_exposure_micros) }} lotti</td><td>{{ symbolExposureSummary(a) }}</td><td>{{ a.max_open_positions == null ? '—' : a.max_open_positions }}</td><td><div class="d-flex flex-wrap gap-2"><button class="btn btn-sm btn-outline-secondary" @click="showPanel('account', a)">Limiti</button><button class="btn btn-sm btn-outline-secondary" :disabled="busy || reportExportActionBusy || !reportSourceForAccount(a)" @click="viewActivity('account', a)">Vedi attività</button><button class="icon-btn" :disabled="busy || configurationToggleBlocked('account', a)" :aria-label="a.status === 'active' ? 'Sospendi conto' : 'Abilita conto'" @click="toggleAccount(a)"><i aria-hidden="true" :class="`bi bi-${a.status === 'active' ? 'pause' : 'play'}-circle`"></i></button></div></td></tr></tbody></table></div></section>
-                <section v-if="page === 'rules'" class="surface"><div class="section-heading"><div><h2>Impostazioni master / follower</h2><p>Un master per follower. La disattivazione blocca solo le nuove aperture.</p></div></div><div v-if="!data.rules.length" class="empty-state"><i aria-hidden="true" class="bi bi-sliders"></i><h3>Scegli come copiare.</h3><p>Collega i conti e imposta moltiplicatore e simboli consentiti.</p><button class="btn btn-primary" @click="showPanel('rule')">Nuova regola</button></div><div v-else class="table-responsive"><table class="table"><thead><tr><th>Master</th><th>Follower</th><th>Dimensionamento</th><th>Filtro simboli</th><th>Filtri aperture</th><th>Stato</th><th></th></tr></thead><tbody><tr v-for="r in data.rules" :key="r.id"><td class="fw-semibold">{{ accountName(r.master_account_id) }}</td><td>{{ accountName(r.follower_account_id) }}</td><td>{{ sizingSummary(r) }}</td><td>{{ r.symbols.join(', ') }}<small v-for="mapping in ruleMappingSummary(r)" :key="mapping" class="d-block text-secondary">{{ mapping }}</small></td><td><small v-for="(line, index) in openingPolicySummary(r)" :key="index" class="d-block text-secondary">{{ line }}</small></td><td><button :class="['status-toggle', { on: r.enabled }]" :disabled="busy || configurationToggleBlocked('rule', r)" :aria-pressed="r.enabled" @click="toggleRule(r)">{{ r.enabled ? 'ON' : 'OFF' }}</button></td><td><div class="d-flex flex-wrap gap-2"><button class="btn btn-sm btn-outline-secondary" @click="showPanel('rule', r)">Configura</button><button class="btn btn-sm btn-outline-secondary" :disabled="busy || reportExportActionBusy || !reportSourceForRule(r)" @click="viewActivity('rule', r)">Vedi attività</button></div></td></tr></tbody></table></div><div class="feature-note"><i aria-hidden="true" class="bi bi-info-circle"></i> Le capacità dipendono dal connettore: i demo gestiscono posizioni market e SL/TP. Il mapping esplicito degli alias è disponibile per MT4/MT5 e cTrader demo. Reverse trading e copia degli ordini pendenti non sono disponibili.</div></section>
+                <section v-if="page === 'rules'" class="surface"><div class="section-heading"><div><h2>Impostazioni master / follower</h2><p>Un master per follower. La disattivazione blocca solo le nuove aperture.</p></div></div><div v-if="!data.rules.length" class="empty-state"><i aria-hidden="true" class="bi bi-sliders"></i><h3>Scegli come copiare.</h3><p>Collega i conti e imposta moltiplicatore e simboli consentiti.</p><button class="btn btn-primary" @click="showPanel('rule')">Nuova regola</button></div><div v-else class="table-responsive"><table class="table"><thead><tr><th>Master</th><th>Follower</th><th>Dimensionamento</th><th>Filtro simboli</th><th>Filtri aperture</th><th>Stato</th><th></th></tr></thead><tbody><tr v-for="r in data.rules" :key="r.id"><td class="fw-semibold">{{ accountName(r.master_account_id) }}</td><td>{{ accountName(r.follower_account_id) }}</td><td>{{ sizingSummary(r) }}</td><td>{{ r.symbols.join(', ') }}<small v-for="mapping in ruleMappingSummary(r)" :key="mapping" class="d-block text-secondary">{{ mapping }}</small></td><td><small v-for="(line, index) in openingPolicySummary(r)" :key="index" class="d-block text-secondary">{{ line }}</small></td><td><button :class="['status-toggle', { on: r.enabled }]" :disabled="busy || configurationToggleBlocked('rule', r)" :aria-pressed="r.enabled" @click="toggleRule(r)">{{ r.enabled ? 'ON' : 'OFF' }}</button></td><td><div class="d-flex flex-wrap gap-2"><button class="btn btn-sm btn-outline-secondary" @click="showPanel('rule', r)">Configura</button><button class="btn btn-sm btn-outline-secondary" :disabled="busy || reportExportActionBusy || !reportSourceForRule(r)" @click="viewActivity('rule', r)">Vedi attività</button></div></td></tr></tbody></table></div><div class="feature-note"><i aria-hidden="true" class="bi bi-info-circle"></i> Le capacità dipendono dal connettore: i demo gestiscono posizioni market e SL/TP. Il mapping esplicito degli alias è disponibile per MT4/MT5 e cTrader demo. Il reverse trading non è disponibile. {{ ctraderPendingEnabled ? "La copia di ordini LIMIT e STOP è abilitata per coppie cTrader compatibili, con un comando alla volta." : "La copia degli ordini pendenti cTrader è disattivata sul server." }}</div></section>
                 <section v-if="page === 'reports'" class="surface">
                     <div class="section-heading"><div><h2>Storico per motore</h2><p>Consulta ed esporta le attività registrate per le tue coppie di copia.</p></div><div class="d-flex flex-wrap gap-2"><button class="btn btn-outline-secondary btn-sm" :disabled="busy || reportExportActionBusy || !reportsLoaded || reportsFailed || reportFiltersDirty" @click="run(exportReports, 'File CSV pronto per il download.')"><i class="bi bi-download" aria-hidden="true"></i> {{ reportExporting ? 'Preparazione CSV…' : 'Esporta CSV' }}</button><button class="btn btn-outline-secondary btn-sm" :disabled="busy || reportExportActionBusy || !reportsLoaded || reportsFailed || reportFiltersDirty" @click="createReportExport">Prepara CSV in background</button></div></div>
                     <form class="px-4 pb-4" aria-label="Filtri report attività" @submit.prevent="run(() => loadReports())">
@@ -1733,8 +1837,23 @@ onUnmounted(() => { clearAccountSecrets(); reset.token = ''; verificationLink.va
                 <label class="field">Massimo posizioni contemporanee<input v-model="account.maxOpenPositions" class="form-control" type="text" inputmode="numeric" maxlength="3" placeholder="Nessun limite aggiuntivo" autocomplete="off"></label>
                 <p v-if="positionLimitError" class="help-text text-warning" role="status">{{ positionLimitError }}</p>
                 <p class="help-text">Lascia vuoto per non aggiungere questo limite. Sul follower si contano posizioni rilevate, anche manuali, e aperture incerte in modo conservativo. Chiusure, riduzioni e SL/TP restano consentiti; abbassare il limite non chiude posizioni. Operazioni esterne successive allo snapshot possono superarlo.</p>
+                <section aria-label="Limiti monetari e margine" class="my-4">
+                    <div class="settings-divider">LIMITI MONETARI E MARGINE</div>
+                    <p class="help-text">Valuta del conto: {{ account.currency || 'non disponibile' }}. Le soglie usano dati economici verificati e recenti. Il margine viene controllato sullo snapshot corrente, senza stimare il margine del nuovo ordine. Chiusure e protezioni restano disponibili.</p>
+                    <p v-if="account.mode === 'paper'" class="help-text">Il conto paper non dispone di dati economici verificati per questi limiti.</p>
+                    <div v-if="accountEconomicSnapshot" class="border rounded p-3 mb-3" aria-label="Dati economici del broker"><strong>Dati rilevati dal broker</strong><dl class="row small mb-2"><dt class="col-6">Equity</dt><dd class="col-6 text-break">{{ economicAmount(accountEconomicSnapshot.equity) }} {{ accountEconomicSnapshot.currency }}</dd><dt class="col-6">Margine libero</dt><dd class="col-6 text-break">{{ economicAmount(accountEconomicSnapshot.free_margin) }} {{ accountEconomicSnapshot.free_margin === null ? '' : accountEconomicSnapshot.currency }}</dd><dt class="col-6">Margine usato</dt><dd class="col-6 text-break">{{ economicAmount(accountEconomicSnapshot.margin_used) }} {{ accountEconomicSnapshot.margin_used === null ? '' : accountEconomicSnapshot.currency }}</dd><dt class="col-6">Risultato flottante</dt><dd class="col-6 text-break">{{ economicAmount(accountEconomicSnapshot.unrealized_pnl) }} {{ accountEconomicSnapshot.currency }}</dd></dl><small>Rilevati il {{ time(accountEconomicSnapshot.observed_at) }}. I dati richiesti vengono verificati di nuovo prima delle nuove aperture.</small></div>
+                    <p v-else-if="account.mode !== 'paper'" class="help-text">Dati economici del broker non disponibili. Le soglie configurate bloccano le nuove aperture finché mancano dati verificati e recenti.</p>
+                    <fieldset :disabled="busy || account.mode === 'paper' || !account.currency">
+                        <label class="field">Margine libero minimo<input v-model="accountRisk.minFreeMargin" class="form-control" inputmode="decimal" autocomplete="off" placeholder="Nessun limite aggiuntivo"></label>
+                        <label class="field">Livello di margine minimo (%)<input v-model="accountRisk.minMarginLevel" class="form-control" inputmode="decimal" autocomplete="off" placeholder="Nessun limite aggiuntivo"></label>
+                        <label class="field">Perdita flottante massima<input v-model="accountRisk.maxFloatingLoss" class="form-control" inputmode="decimal" autocomplete="off" placeholder="Nessun limite aggiuntivo"></label>
+                        <label class="field">Rischio stimato massimo per operazione<input v-model="accountRisk.maxTradeRisk" class="form-control" inputmode="decimal" autocomplete="off" placeholder="Nessun limite aggiuntivo" :disabled="account.mode !== 'terminal_demo'"></label>
+                    </fieldset>
+                    <p class="help-text">Il rischio per operazione richiede SL e valore del tick verificato nella valuta del conto. Senza dati necessari le nuove aperture restano bloccate; nessuna soglia garantisce la perdita monetaria effettiva.</p>
+                    <p v-if="accountRiskError" class="help-text text-warning" role="status">{{ accountRiskError }}</p><button type="button" class="btn btn-outline-secondary btn-sm" :disabled="busy" @click="resetAccountRisk">Rimuovi limiti monetari</button>
+                </section>
                 <p v-if="account.mode !== 'paper'" class="help-text">I limiti si applicano ai volumi copiati sul conto demo. I minimi e gli step sono verificati con le specifiche del broker.</p><p v-else class="help-text">Valuta EUR, step 0,01 lotti. I limiti sono sui volumi, non sulla perdita monetaria. Per collegare conti cTrader demo usa la sezione cTrader demo.</p>
-                <button class="btn btn-primary w-100" :disabled="busy || !!positionLimitError || !!symbolExposureError || configurationBlocked">Salva conto</button>
+                <button class="btn btn-primary w-100" :disabled="busy || !!positionLimitError || !!symbolExposureError || !!accountRiskError || configurationBlocked">Salva conto</button>
             </form>
             <form v-if="panel === 'rule'" :inert="ruleConfiguration.reloading ? true : undefined" @submit.prevent="saveRule">
                 <div v-if="error" class="alert alert-danger" role="alert">{{ error }}</div>
@@ -1745,7 +1864,14 @@ onUnmounted(() => { clearAccountSecrets(); reset.token = ''; verificationLink.va
                     <p class="help-text">Ambiente: {{ rulePairSource ? reportSources[rulePairSource] : 'Non disponibile' }}</p>
                     <dl class="row small mb-2"><dt class="col-7">Massimo per ordine</dt><dd class="col-5">{{ accountVolumeSummary(ruleFollower, 'max_order_micros') }}</dd><dt class="col-7">Esposizione totale</dt><dd class="col-5">{{ accountVolumeSummary(ruleFollower, 'max_exposure_micros') }}</dd><dt class="col-7">Esposizione per simbolo</dt><dd class="col-5">{{ symbolExposureSummary(ruleFollower) }}</dd><dt class="col-7">Posizioni contemporanee</dt><dd class="col-5">{{ positionLimitSummary(ruleFollower) }}</dd></dl>
                     <ul class="small ps-3 mb-2"><li v-for="message in rulePairPauses" :key="message">{{ message }}</li></ul>
-                    <p class="help-text mb-0">Riepilogo delle impostazioni caricate. Stato dei collegamenti e controlli sulle nuove aperture restano da verificare. Chiusure e protezioni delle copie esistenti restano gestibili.</p>
+                    <p class="help-text mb-0">Riepilogo delle impostazioni caricate. Stato dei collegamenti e controlli sulle nuove aperture restano da verificare. {{ terminalNettingAccount(ruleFollower) ? 'Chiusure e riduzioni delle copie esistenti restano soggette ai controlli del connettore.' : 'Chiusure e protezioni delle copie esistenti restano gestibili.' }}</p>
+                    <p v-if="terminalNettingAccount(ruleFollower)" class="help-text mt-2 mb-0">Follower MT5 netting: ogni strumento deve essere usato esclusivamente da Duplikat. Le copie aggregate richiedono direzione e SL/TP identici; le modifiche successive degli SL/TP non sono copiate. Sono richiesti un Expert Advisor aggiornato e l’abilitazione sul terminale.</p>
+                    <p v-if="ruleNettingError" class="help-text text-warning mt-2 mb-0" role="status">{{ ruleNettingError }}</p>
+                </section>
+                <section v-if="ctraderMappingPair && ctraderPendingEnabled" class="border rounded p-3 mb-4" aria-label="Ordini pendenti cTrader">
+                    <h3 class="fs-6">Ordini pendenti cTrader</h3>
+                    <p class="help-text mb-0">La copia degli ordini LIMIT e STOP è abilitata sul server per le coppie cTrader. Viene gestito un comando alla volta. Le nuove copie di ordini pendenti non sono compatibili con fasce UTC, dimensionamenti economici o limiti monetari del follower.</p>
+                    <p v-if="pendingDraftRestricted" class="help-text text-warning mt-2 mb-0" role="status">Questa bozza include fasce UTC o impostazioni economiche: le nuove copie di ordini pendenti resteranno bloccate. Le impostazioni delle operazioni market restano separate.</p>
                 </section>
                 <section aria-label="Modelli personali" class="mb-4">
                     <div class="settings-divider">MODELLI PERSONALI</div>
@@ -1770,11 +1896,16 @@ onUnmounted(() => { clearAccountSecrets(); reset.token = ''; verificationLink.va
                     </div>
                 </section>
                 <div class="settings-divider">COPY SETTINGS</div>
-                <label class="field">Dimensionamento volume<select v-model="ruleSizing.mode" class="form-select" aria-label="Dimensionamento volume"><option value="multiplier">Moltiplicatore</option><option value="fixed">Lotto fisso</option></select></label>
+                <label class="field">Dimensionamento volume<select v-model="ruleSizing.mode" class="form-select" aria-label="Dimensionamento volume" @change="invalidSavedRuleRisk = false"><option value="multiplier">Moltiplicatore</option><option value="fixed">Lotto fisso</option><option value="equity_proportional" :disabled="!(brokerMappingPair && ruleMaster?.currency && ruleMaster.currency === ruleFollower?.currency) && ruleSizing.mode !== 'equity_proportional'">Proporzionale all’equity</option><option value="risk_percent" :disabled="!(brokerMappingPair && terminalRule) && ruleSizing.mode !== 'risk_percent'">Percentuale di rischio con SL</option></select></label>
                 <template v-if="ruleSizing.mode === 'multiplier'"><label class="field">Moltiplicatore volume<input v-model.number="rule.multiplier" class="form-control" type="number" min="0.0001" max="10" step="0.0001" required></label><p class="help-text">0,10 lotti sul master × 0,50 = 0,05 lotti sul follower. Arrotondamento per difetto allo step del conto.</p></template>
-                <template v-else><label class="field">Lotto fisso follower<input v-model="ruleSizing.fixedLots" class="form-control" inputmode="decimal" maxlength="11" placeholder="0.10" aria-label="Lotto fisso follower" required></label><p class="help-text">Ogni nuova apertura richiede questo volume sul follower, indipendentemente dal volume master. Sono ammessi fino a 100 lotti e 6 decimali; il volume viene arrotondato per difetto allo step e resta soggetto ai limiti del conto.</p><p v-if="fixedSizingError" class="help-text text-warning" role="status">{{ fixedSizingError }}</p></template>
+                <template v-else-if="ruleSizing.mode === 'fixed'"><label class="field">Lotto fisso follower<input v-model="ruleSizing.fixedLots" class="form-control" inputmode="decimal" maxlength="11" placeholder="0.10" aria-label="Lotto fisso follower" required></label><p class="help-text">Ogni nuova apertura richiede questo volume sul follower, indipendentemente dal volume master. Sono ammessi fino a 100 lotti e 6 decimali; il volume viene arrotondato per difetto allo step e resta soggetto ai limiti del conto.</p><p v-if="fixedSizingError" class="help-text text-warning" role="status">{{ fixedSizingError }}</p></template>
                 <p class="help-text">Il cambio di dimensionamento vale per le nuove aperture. Chiusure e riduzioni delle posizioni esistenti usano i volumi originali della copia.</p>
-                <div class="settings-divider">FILTRO SIMBOLI</div><label v-for="s in symbols" :key="s" class="symbol-option"><span>{{ s }}</span><input v-model="rule.symbols" type="checkbox" :value="s" class="form-check-input"></label>
+                <template v-if="ruleSizing.mode === 'equity_proportional'"><label class="field">Moltiplicatore del rapporto equity<input v-model.number="rule.multiplier" class="form-control" type="number" min="0.0001" max="10" step="0.0001" required></label><p class="help-text">Il volume master viene proporzionato all’equity dei due conti e al moltiplicatore. Servono dati economici verificati e recenti nella stessa valuta; se mancano, le nuove aperture restano bloccate.</p></template>
+                <template v-if="ruleSizing.mode === 'risk_percent'"><label class="field">Rischio sull’equity (%)<input v-model="ruleSizing.riskPercent" class="form-control" inputmode="decimal" autocomplete="off" placeholder="1.00"></label><p class="help-text">Richiede uno stop loss valido sull’operazione master e dati di valutazione nella valuta del follower. La percentuale definisce un budget stimato: commissioni, swap, slippage e gap possono cambiare la perdita effettiva. I dati mancanti bloccano le nuove aperture.</p></template>
+                <p v-if="ruleRiskPolicyError || ruleRiskEnvironmentError" class="help-text text-warning" role="status">{{ ruleRiskPolicyError || ruleRiskEnvironmentError }}</p><button v-if="invalidSavedRuleRisk" type="button" class="btn btn-outline-secondary btn-sm" @click="resetRuleSizing">Reimposta dimensionamento</button>
+                <div class="settings-divider">FILTRO SIMBOLI</div><label v-for="s in ruleSymbolChoices" :key="s" class="symbol-option"><span>{{ s }}</span><input v-model="rule.symbols" type="checkbox" :value="s" class="form-check-input" :disabled="!rule.symbols.includes(s) && rule.symbols.length >= 10"></label>
+                <label class="field">Aggiungi strumento<input v-model="ruleSymbolInput" class="form-control" autocomplete="off" spellcheck="false" placeholder="Identificatore dello strumento" @keydown.enter.prevent="addRuleSymbol"></label><button type="button" class="btn btn-outline-secondary btn-sm mb-2" :disabled="busy" @click="addRuleSymbol">Aggiungi strumento</button>
+                <p class="help-text">Fino a 10 strumenti. I master netting sono supportati; i follower usano hedging oppure MT5 netting se abilitato sul server. Per i conti demo scegli le corrispondenze esatte dei broker; un nome simile non dimostra che si tratti dello stesso contratto.</p><p v-if="ruleSymbolError || ruleSymbolsError" class="help-text text-warning" role="status">{{ ruleSymbolError || ruleSymbolsError }}</p>
                 <section aria-label="Filtri delle nuove aperture">
                     <div class="settings-divider">NUOVE APERTURE</div>
                     <p class="help-text">Questi filtri valgono solo per le nuove aperture, secondo l’ora UTC corrente del server. Chiusure e aggiornamenti SL/TP restano consentiti. Le aperture escluse non vengono recuperate quando la fascia riapre.</p>
@@ -1796,12 +1927,12 @@ onUnmounted(() => { clearAccountSecrets(); reset.token = ''; verificationLink.va
                 </section>
                 <section v-if="brokerMappingRule" class="rule-symbol-mapping" aria-label="Corrispondenza simboli broker">
                     <div class="settings-divider">SIMBOLI DEI BROKER</div>
-                    <p class="help-text">Scegli i nomi esatti sui due conti. Sono supportate soltanto le famiglie EURUSD e GBPUSD; gli alias richiedono valute, contratto e precisione compatibili. Non vengono scelti suffissi automaticamente.</p>
+                    <p class="help-text">Scegli i nomi esatti sui due conti. Il catalogo propone solo corrispondenze con identità verificata. Scegli i due nomi esatti: somiglianza del nome o del suffisso non basta.</p>
                     <p v-if="!brokerMappingPair" class="help-text">{{ terminalRule ? 'Seleziona entrambi i terminali per leggere i simboli disponibili.' : 'Seleziona due conti cTrader demo della stessa autorizzazione per leggere i simboli disponibili.' }}</p>
                     <p v-else-if="ruleMappingLoading" class="help-text" role="status">{{ terminalRule ? 'Caricamento dei simboli dei due terminali...' : 'Caricamento dei simboli dei conti cTrader...' }}</p>
                     <div v-else-if="ruleMappingError" class="alert alert-warning" role="status">{{ ruleMappingError }}<button type="button" class="btn-link-inline d-block mt-2" :disabled="busy" @click="loadRuleMappingOptions">Riprova caricamento simboli</button></div>
                     <template v-else-if="ruleMappingOptions?.supported">
-                        <p v-if="ruleMappingLocked" class="help-text" role="status">Corrispondenze bloccate: ci sono copie attive o comandi da verificare. Puoi modificare filtro e moltiplicatore; i simboli rimangono quelli assegnati.</p>
+                        <p v-if="ruleMappingLocked" class="help-text" role="status">Corrispondenze bloccate: ci sono copie attive o comandi da verificare. Puoi modificare filtro e dimensionamento; i simboli rimangono quelli assegnati.</p>
                         <fieldset v-for="row in ruleMappingRows" :key="row.canonical" class="rule-symbol-pair" :disabled="busy || ruleMappingLocked">
                             <legend>{{ row.canonical }}</legend>
                             <label v-for="side in ['master', 'follower']" :key="side" class="field">{{ side === 'master' ? 'Simbolo master' : 'Simbolo follower' }} {{ row.canonical }}
@@ -1812,7 +1943,7 @@ onUnmounted(() => { clearAccountSecrets(); reset.token = ''; verificationLink.va
                                 </select>
                             </label>
                             <p v-if="!row.master_symbols.length || !row.follower_symbols.length" class="help-text text-warning">{{ terminalRule ? 'Simboli mancanti: aggiorna gli Expert Advisor e configura DuplikatSymbols su entrambi i terminali, poi attendi il prossimo aggiornamento.' : 'Simboli mancanti: ferma il worker cTrader e sincronizza nuovamente i conti dalla pagina cTrader demo.' }}</p>
-                            <p v-else-if="!ruleMappingLocked && ruleMappingDraft[row.canonical].master && ruleMappingDraft[row.canonical].follower && !ruleMappingPairCompatible(row)" class="help-text text-warning" role="status">Il contratto o la precisione dei due simboli non coincidono, oppure mancano le valute richieste per gli alias. Scegli una corrispondenza compatibile.</p>
+                            <p v-else-if="!ruleMappingLocked && ruleMappingDraft[row.canonical].master && ruleMappingDraft[row.canonical].follower && !ruleMappingPairCompatible(row)" class="help-text text-warning" role="status">Il contratto o la precisione dei due simboli non coincidono, oppure mancano i dati di identità verificata. Scegli una corrispondenza compatibile.</p>
                         </fieldset>
                         <p class="help-text">{{ terminalRule ? 'Gli alias richiedono Expert Advisor aggiornati e nomi configurati in DuplikatSymbols.' : 'Per aggiornare nomi e specifiche, ferma il worker e sincronizza i conti dalla pagina cTrader demo.' }} Le chiusure e gli SL/TP continuano a usare il simbolo assegnato alla copia aperta.</p>
                     </template>
@@ -1820,7 +1951,7 @@ onUnmounted(() => { clearAccountSecrets(); reset.token = ''; verificationLink.va
                 <section class="my-4" aria-label="Anteprima dimensionamento">
                     <div class="settings-divider">ANTEPRIMA DIMENSIONAMENTO</div>
                     <p class="help-text">Esempio calcolato con le specifiche locali disponibili. Non considera margine, esposizione, quota o possibilità di esecuzione. Non invia ordini e non salva la regola.</p>
-                    <label class="field">Simbolo dell’anteprima<select v-model="rulePreviewSymbol" class="form-select" aria-label="Simbolo dell’anteprima"><option v-if="!rule.symbols.length" value="">Nessun simbolo selezionato</option><option v-for="symbol in rule.symbols.filter(item => symbols.includes(item))" :key="symbol" :value="symbol">{{ symbol }}</option></select></label>
+                    <label class="field">Simbolo dell’anteprima<select v-model="rulePreviewSymbol" class="form-select" aria-label="Simbolo dell’anteprima"><option v-if="!rule.symbols.length" value="">Nessun simbolo selezionato</option><option v-for="symbol in rule.symbols.filter(validSymbolName)" :key="symbol" :value="symbol">{{ symbol }}</option></select></label>
                     <label class="field">Volume campione master (lotti)<input v-model="rulePreviewMasterLots" class="form-control" inputmode="decimal" autocomplete="off" placeholder="0.10" @keydown.enter.prevent="calculateRulePreview"></label>
                     <p v-if="rulePreviewInputError" class="help-text" role="status">{{ rulePreviewInputError }}</p>
                     <button type="button" class="btn btn-outline-secondary" :disabled="busy || ruleConfiguration.reloading || rulePreviewLoading || !!rulePreviewInputError" @click="calculateRulePreview">{{ rulePreviewLoading ? 'Calcolo in corso…' : 'Calcola anteprima' }}</button>
@@ -1841,9 +1972,9 @@ onUnmounted(() => { clearAccountSecrets(); reset.token = ''; verificationLink.va
                         <small class="d-block text-secondary">Calcolata il {{ time(rulePreviewResult.generated_at) }}.</small><small class="d-block text-secondary">{{ rulePreviewResult.specifications_as_of === null ? 'Data delle specifiche non disponibile.' : 'Specifiche del ' + time(rulePreviewResult.specifications_as_of) + '.' }}</small>
                     </section>
                 </section>
-                <p class="help-text mt-3">{{ terminalRule ? 'Copia tra terminali demo MT4 e MT5 verificati. Entrambi gli Expert Advisor devono essere attivi; non è possibile mescolare terminali, cTrader e paper.' : demoRule ? 'Copia demo tra conti della stessa autorizzazione. Servono simboli supportati su entrambi i conti; le operazioni vengono inviate al broker demo dal worker.' : 'Almeno un simbolo. Le modifiche vengono controllate quando il worker elabora l’apertura paper.' }}</p><p v-if="rule.master_account_id && !editId && !followers.length" class="help-text text-warning">Nessun follower compatibile disponibile. Occorrono due conti dello stesso ambiente; paper e demo non possono essere collegati tra loro.</p><button class="btn btn-primary w-100" :disabled="busy || !rule.symbols.length || !ruleMappingValid || !!openingPolicyError || !!fixedSizingError || configurationBlocked">Salva impostazioni</button>
+                <p class="help-text mt-3">{{ terminalRule ? 'Copia con follower demo MT4 o MT5. Gli Expert Advisor dei conti MetaTrader e il worker dell’eventuale master cTrader devono essere attivi; i conti paper restano separati dai demo.' : demoRule ? 'Copia tra conti demo con corrispondenze verificate. Due conti cTrader richiedono la stessa autorizzazione; le operazioni vengono inviate al broker demo dal worker.' : 'Almeno un simbolo. Le modifiche vengono controllate quando il worker elabora l’apertura paper.' }}</p><p v-if="rule.master_account_id && !editId && !followers.length" class="help-text text-warning">Nessun follower compatibile disponibile. Occorrono due conti demo compatibili oppure due conti paper; paper e demo non possono essere collegati tra loro.</p><button class="btn btn-primary w-100" :disabled="busy || !rule.symbols.length || !ruleMappingValid || !!openingPolicyError || !!fixedSizingError || !!ruleRiskPolicyError || !!ruleRiskEnvironmentError || !!ruleNettingError || !!ruleSymbolsError || configurationBlocked">Salva impostazioni</button>
             </form>
-            <form v-if="panel === 'event'" @submit.prevent="sendEvent"><label class="field">Conto master<select v-model="event.master_account_id" class="form-select" required><option disabled value="">Seleziona</option><option v-for="a in paperMasters" :key="a.id" :value="a.id">{{ ruleAccountLabel(a) }}</option></select></label><label class="field">Riferimento posizione<input v-model="event.position_ref" class="form-control" required maxlength="64" pattern="[A-Za-z0-9_-]+"></label><label class="field">Simbolo<select v-model="event.symbol" class="form-select"><option v-for="s in symbols" :key="s">{{ s }}</option></select></label><label class="field">Direzione<select v-model="event.side" class="form-select"><option value="buy">BUY</option><option value="sell">SELL</option></select></label><label class="field">Volume master (lotti)<input v-model.number="event.lots" type="number" min="0.01" max="100" step="0.01" class="form-control" required></label><p class="help-text">L’evento viene persistito e accodato. Il worker controlla regole e rischio prima della simulazione.</p><button class="btn btn-primary w-100" :disabled="busy || user.admin_copy_paused">Accoda apertura paper</button></form>
+            <form v-if="panel === 'event'" @submit.prevent="sendEvent"><label class="field">Conto master<select v-model="event.master_account_id" class="form-select" required><option disabled value="">Seleziona</option><option v-for="a in paperMasters" :key="a.id" :value="a.id">{{ ruleAccountLabel(a) }}</option></select></label><label class="field">Riferimento posizione<input v-model="event.position_ref" class="form-control" required maxlength="64" pattern="[A-Za-z0-9_-]+"></label><label class="field">Simbolo<select v-model="event.symbol" class="form-select"><option v-for="s in paperEventSymbols" :key="s">{{ s }}</option></select></label><label class="field">Direzione<select v-model="event.side" class="form-select"><option value="buy">BUY</option><option value="sell">SELL</option></select></label><label class="field">Volume master (lotti)<input v-model.number="event.lots" type="number" min="0.01" max="100" step="0.01" class="form-control" required></label><p class="help-text">L’evento viene persistito e accodato. Il worker controlla regole e rischio prima della simulazione.</p><button class="btn btn-primary w-100" :disabled="busy || user.admin_copy_paused">Accoda apertura paper</button></form>
         </section></div>
     </div>
 </template>

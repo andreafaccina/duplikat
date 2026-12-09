@@ -57,7 +57,7 @@ class SymbolMappingApiTest extends TestCase
         $response = $this->getJson('/api/v1/symbol-mappings?master_account_id='.$master->trading_account_id.'&follower_account_id='.$follower->trading_account_id)->assertOk();
 
         $response->assertJsonPath('supported', true)->assertJsonPath('mapping_locked', false)->assertJsonPath('symbols.0.master_symbols.1.name', 'EURUSD.m');
-        $this->assertSame(['name', 'base_currency', 'quote_currency', 'contract_size', 'digits'], array_keys($response->json('symbols.0.follower_symbols.1')));
+        $this->assertSame(['name', 'base_currency', 'quote_currency', 'contract_size', 'digits', 'isin', 'expiration_at'], array_keys($response->json('symbols.0.follower_symbols.1')));
         $response->assertDontSee('token_hash')->assertDontSee('session_id')->assertDontSee('positions');
     }
 

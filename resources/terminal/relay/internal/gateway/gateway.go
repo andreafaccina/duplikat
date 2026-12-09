@@ -4,6 +4,7 @@ package gateway
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,6 +17,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"duplikat/relay/internal/protocol"
 )
 
 const (
@@ -40,6 +43,7 @@ type Config struct {
 	WriteTimeout   time.Duration
 	KeepAlive      time.Duration
 	MaxSessions    int
+	WakeToken      string
 }
 
 type identity struct {
@@ -65,12 +69,17 @@ type Gateway struct {
 	mu          sync.Mutex
 	sessions    map[identity]*session
 	closed      bool
+	wakeEnabled bool
+	wakeAuth    [sha256.Size]byte
 }
 
 func New(config Config) (*Gateway, error) {
 	base, err := validateTarget(config.LaravelURL, config.AllowLocalHTTP)
 	if err != nil {
 		return nil, err
+	}
+	if config.WakeToken != "" && !wakeTokenPattern.MatchString(config.WakeToken) {
+		return nil, errors.New("wake token must contain 32 to 256 base64url characters")
 	}
 	if config.RequestTimeout <= 0 {
 		config.RequestTimeout = 10 * time.Second
@@ -100,6 +109,7 @@ func New(config Config) (*Gateway, error) {
 		},
 		writeWait: config.WriteTimeout, keepAlive: config.KeepAlive,
 		maxSessions: config.MaxSessions, sessions: make(map[identity]*session),
+		wakeEnabled: config.WakeToken != "", wakeAuth: sha256.Sum256([]byte("Bearer " + config.WakeToken)),
 	}, nil
 }
 
@@ -139,6 +149,8 @@ func (gateway *Gateway) ServeHTTP(writer http.ResponseWriter, request *http.Requ
 		gateway.exchange(writer, request)
 	case "/stream":
 		gateway.stream(writer, request)
+	case "/internal/wake":
+		gateway.wakeHint(writer, request)
 	default:
 		http.NotFound(writer, request)
 	}
@@ -334,7 +346,11 @@ func commandEvent(content []byte) (string, error) {
 		return "", errors.New("command must be one line")
 	}
 	parts := strings.Split(line, "|")
-	if len(parts) != 12 || parts[0] != "COMMAND" || !uuidPattern.MatchString(parts[1]) {
+	if len(parts) > 0 && parts[0] == "NETCOMMAND" {
+		if _, valid := protocol.NetCommand(parts); !valid {
+			return "", errors.New("invalid command")
+		}
+	} else if len(parts) != 12 || parts[0] != "COMMAND" || !uuidPattern.MatchString(parts[1]) {
 		return "", errors.New("invalid command")
 	}
 	return fmt.Sprintf("id: %s\nevent: command\ndata: %s\n\n", parts[1], line), nil

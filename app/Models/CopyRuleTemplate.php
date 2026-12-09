@@ -17,6 +17,6 @@ class CopyRuleTemplate extends Model
 
     protected function casts(): array
     {
-        return ['multiplier_bps' => 'integer', 'fixed_volume_micros' => 'integer', 'symbols' => 'array', 'opening_policy' => 'array'];
+        return ['multiplier_bps' => 'integer', 'fixed_volume_micros' => 'integer', 'symbols' => 'array', 'opening_policy' => 'array', 'risk_policy' => 'array'];
     }
 }

@@ -31,19 +31,21 @@ class CTraderSymbolMapping
             return false;
         }
         $alias = $source->name !== $canonical || $target->name !== $canonical;
-        foreach ([$source, $target] as $symbol) {
-            if ($alias || $symbol->base_currency !== null || $symbol->quote_currency !== null) {
-                if ($symbol->base_currency !== substr($canonical, 0, 3) || $symbol->quote_currency !== substr($canonical, 3, 3)) {
-                    return false;
-                }
-            }
+        if (! $this->names->sameInstrument($source->getAttributes(), $target->getAttributes(), $canonical)) {
+            return false;
         }
-        if ($alias && ($source->digits === null || $target->digits === null || $source->digits !== $target->digits
+        $generic = ! in_array($canonical, ['EURUSD', 'GBPUSD'], true);
+        if (($alias || $generic) && ($source->digits === null || $target->digits === null || $source->digits !== $target->digits
             || $source->digits < 0 || $source->digits > 10 || $source->lot_size !== $target->lot_size)) {
             return false;
         }
 
         return true;
+    }
+
+    public function canonical(CTraderSymbol $symbol): ?string
+    {
+        return $this->names->canonical($symbol->getAttributes());
     }
 
     public function target(CTraderCopy $copy): string

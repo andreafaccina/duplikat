@@ -3,6 +3,7 @@
 #property description "Duplikat MT4 demo bridge. HTTPS polling, durable command journal, no automatic order retry."
 
 #include "../common/DuplikatBridge.mqh"
+#include "../common/DuplikatRisk.mqh"
 
 input string ServiceUrl="https://your-duplikat.example";
 input string AgentToken="";
@@ -42,7 +43,7 @@ int OnInit()
    }
    if(!BridgeConfigureSymbols(DuplikatSymbols))
    {
-      Print("Duplikat MT4: DuplikatSymbols must list 1 to 10 distinct, available EURUSD/GBPUSD family symbols (maximum 40 characters each).");
+      Print("Duplikat MT4: DuplikatSymbols must list 1 to 10 distinct available broker symbols (ASCII letters, digits, _, ., # or -; maximum 40 characters each).");
       return INIT_PARAMETERS_INCORRECT;
    }
    mt4_expected_login=AccountNumber();
@@ -189,8 +190,10 @@ bool Mt4AddSymbol(const string symbol,string &names[],string &json)
    json+="{\"name\":"+BridgeJsonString(symbol)+",\"min_lot_micros\":"+IntegerToString(minimum)+",\"max_lot_micros\":"+
          IntegerToString(maximum)+",\"lot_step_micros\":"+IntegerToString(step)+",\"contract_size\":"+
          BridgeJsonString(DoubleToString(contract,8))+",\"digits\":"+IntegerToString(digits)+
-         ",\"base_currency\":"+BridgeCurrencyJson(SymbolInfoString(symbol,SYMBOL_CURRENCY_BASE))+
-         ",\"quote_currency\":"+BridgeCurrencyJson(SymbolInfoString(symbol,SYMBOL_CURRENCY_PROFIT))+"}";
+         ",\"base_currency\":"+BridgeAssetJson(SymbolInfoString(symbol,SYMBOL_CURRENCY_BASE))+
+         ",\"quote_currency\":"+BridgeAssetJson(SymbolInfoString(symbol,SYMBOL_CURRENCY_PROFIT))+
+         ",\"isin\":null,\"expiration_at\":"+BridgeExpirationJson((long)MarketInfo(symbol,MODE_EXPIRATION))+
+         ",\"economics\":"+DuplikatRiskSymbol(symbol)+"}";
    return true;
 }
 
@@ -289,7 +292,7 @@ string TerminalSnapshotBody(const string sessionId,const long sequence,const lon
    string account="{\"platform\":\"mt4\",\"login\":"+BridgeJsonString(IntegerToString(AccountNumber()))+",\"server\":"+BridgeJsonString(AccountServer())+
                   ",\"demo\":true,\"hedged\":true,\"connected\":true,\"trade_allowed\":"+
                   (IsTradeAllowed() && AccountInfoInteger(ACCOUNT_TRADE_ALLOWED) && AccountInfoInteger(ACCOUNT_TRADE_EXPERT) ? "true" : "false")+
-                  ",\"currency\":"+BridgeJsonString(AccountCurrency())+"}";
+                  ",\"currency\":"+BridgeJsonString(AccountCurrency())+",\"economics\":"+DuplikatRiskAccount()+"}";
    return "{\"session_id\":"+BridgeJsonString(sessionId)+",\"sequence\":"+IntegerToString(sequence)+",\"observed_at\":"+IntegerToString(observedAt)+
           ",\"account\":"+account+",\"symbols\":["+symbols+"],\"positions\":["+positions+"],\"receipts\":"+BridgeReceiptJson()+
           ",\"continuity_ok\":"+(continuous ? "true" : "false")+"}";
@@ -317,13 +320,18 @@ bool Mt4VolumeValid(const string symbol,const long micros,const bool fullClose)
 
 void TerminalExecute(const BridgeCommand &command,BridgeReceipt &receipt)
 {
+   if(command.netting)
+   {
+      receipt.command_id=command.id; receipt.status="rejected"; receipt.ticket="";
+      receipt.volume_micros=-1; receipt.error_code="MT4_NETTING_UNSUPPORTED";
+      return;
+   }
    receipt.command_id=command.id; receipt.status="unknown"; receipt.ticket=""; receipt.volume_micros=-1; receipt.error_code="EXECUTION_NOT_CONFIRMED";
    if(!TerminalIdentityValid() || !mt4_continuity || command.expires_at<=BridgeNowMillis()) { Mt4Reject(receipt,"DEMO_IDENTITY_OR_CONTINUITY_REQUIRED"); return; }
    if(!IsTradeAllowed() || !AccountInfoInteger(ACCOUNT_TRADE_ALLOWED) || !AccountInfoInteger(ACCOUNT_TRADE_EXPERT) || IsTradeContextBusy()) { Mt4Reject(receipt,"TRADING_NOT_ALLOWED"); return; }
    if(!BridgeSupportedSymbol(command.symbol)) { Mt4Reject(receipt,"SYMBOL_NOT_SUPPORTED"); return; }
    if(command.kind=="open" && !BridgeConfiguredSymbol(command.symbol)) { Mt4Reject(receipt,"SYMBOL_NOT_CONFIGURED"); return; }
    if(!SymbolSelect(command.symbol,true)) { Mt4Reject(receipt,"SYMBOL_NOT_AVAILABLE"); return; }
-   if(command.kind=="open" && !BridgeSymbolCurrenciesMatch(command.symbol)) { Mt4Reject(receipt,"SYMBOL_CURRENCY_MISMATCH"); return; }
    int digits=(int)MarketInfo(command.symbol,MODE_DIGITS);
    datetime lastQuote=(datetime)MarketInfo(command.symbol,MODE_TIME);
    if(lastQuote<=0 || TimeCurrent()-lastQuote>10) { Mt4Reject(receipt,"QUOTE_STALE"); return; }

@@ -18,7 +18,7 @@ class RuleTemplateController extends Controller
 
     public function store(Request $request, RuleTemplates $templates, CopyRuleSettings $settings): JsonResponse
     {
-        if (array_diff(array_keys($request->all()), ['name', 'multiplier_bps', 'fixed_volume_micros', 'symbols', 'opening_policy']) !== []) {
+        if (array_diff(array_keys($request->all()), ['name', 'multiplier_bps', 'fixed_volume_micros', 'symbols', 'opening_policy', 'risk_policy']) !== []) {
             throw ValidationException::withMessages(['template' => 'Il modello può contenere soltanto nome, dimensionamento, simboli e filtri delle aperture.']);
         }
         if (is_string($request->input('name'))) {

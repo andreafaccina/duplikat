@@ -167,15 +167,15 @@ class CTraderOAuth
 
                     continue;
                 }
-                if (! $this->enumMatches($trader['accountType'] ?? null, 'HEDGED', 0) || ($trader['isLimitedRisk'] ?? false)) {
-                    $skipped[] = ['account_id' => $accountId, 'reason' => 'hedged_unrestricted_account_required'];
+                if ((! $this->enumMatches($trader['accountType'] ?? null, 'HEDGED', 0) && ! $this->enumMatches($trader['accountType'] ?? null, 'NETTED', 1)) || ($trader['isLimitedRisk'] ?? false)) {
+                    $skipped[] = ['account_id' => $accountId, 'reason' => 'unrestricted_account_required'];
 
                     continue;
                 }
                 $assetResponse = $this->accountResponse($client->request(2112, ['ctidTraderAccountId' => (int) $accountId], 2113), $accountId);
                 $currencies = $this->assetCurrencies($assetResponse['asset'] ?? []);
                 $currency = $currencies[$this->identifier($trader['depositAssetId'] ?? null) ?? ''] ?? null;
-                if ($currency === null) {
+                if ($currency === null || preg_match('/^[A-Z]{3}$/D', $currency) !== 1) {
                     $skipped[] = ['account_id' => $accountId, 'reason' => 'deposit_currency_unavailable'];
 
                     continue;
@@ -332,7 +332,8 @@ class CTraderOAuth
                 }
                 $account->fill(['user_id' => $connection->user_id, 'name' => 'cTrader demo '.($trader['traderLogin'] ?? $accountId), 'platform' => 'ctrader', 'mode' => 'ctrader_demo', 'broker' => 'cTrader demo', 'login' => $accountId]);
             }
-            $account->fill(['ctrader_connection_id' => $connection->id, 'broker_account_id' => $accountId, 'account_type' => 'HEDGED', 'currency' => $currency])->save();
+            $account->fill(['ctrader_connection_id' => $connection->id, 'broker_account_id' => $accountId,
+                'account_type' => $this->enumMatches($trader['accountType'] ?? null, 'NETTED', 1) ? 'NETTED' : 'HEDGED', 'currency' => $currency])->save();
             $existingNames = CTraderSymbol::where('trading_account_id', $account->id)->get(['broker_symbol_id', 'name'])->keyBy('name');
             $importedNames = [];
             foreach ($symbols as $symbol) {
@@ -370,7 +371,7 @@ class CTraderOAuth
                 continue;
             }
             $name = $asset['name'] ?? null;
-            $currencies[$id] = array_key_exists($id, $currencies) || ! is_string($name) || ! preg_match('/^[A-Z]{3}$/D', $name) ? null : $name;
+            $currencies[$id] = array_key_exists($id, $currencies) || ! is_string($name) || ! preg_match('/^[A-Z][A-Z0-9]{0,15}$/D', $name) ? null : $name;
         }
 
         return $currencies;

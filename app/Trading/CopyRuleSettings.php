@@ -2,8 +2,6 @@
 
 namespace App\Trading;
 
-use Illuminate\Validation\Rule;
-
 class CopyRuleSettings
 {
     /** @return array<string, mixed> */
@@ -12,10 +10,19 @@ class CopyRuleSettings
         return [
             'multiplier_bps' => ($partial ? 'sometimes|' : '').'required|integer|min:1|max:100000',
             ...$this->fixedVolumeRules(),
-            'symbols' => ($partial ? 'sometimes|' : '').'required|array|min:1|max:2',
-            'symbols.*' => ['required', 'distinct', Rule::in(['EURUSD', 'GBPUSD'])],
+            'symbols' => ($partial ? 'sometimes|' : '').'required|array|list|min:1|max:10',
+            'symbols.*' => ['required', 'string', 'distinct:strict', 'regex:/^[A-Za-z0-9_.#-]{1,40}$/D'],
             ...$this->openingPolicyRules(),
+            ...app(RiskSettings::class)->policyRules(),
         ];
+    }
+
+    /** @return array<string, mixed> */
+    public function mappingRules(): array
+    {
+        return ['symbol_mappings' => 'sometimes|array|max:10', 'symbol_mappings.*' => 'required|array:master,follower',
+            'symbol_mappings.*.master' => ['required', 'string', 'regex:/^[A-Za-z0-9_.#-]{1,40}$/D'],
+            'symbol_mappings.*.follower' => ['required', 'string', 'regex:/^[A-Za-z0-9_.#-]{1,40}$/D']];
     }
 
     /** @return array<string, mixed> */
@@ -68,9 +75,13 @@ class CopyRuleSettings
         $symbols = array_values($data['symbols']);
         sort($symbols, SORT_STRING);
 
-        return ['multiplier_bps' => (int) $data['multiplier_bps'],
+        $risk = app(RiskSettings::class);
+        $risk->assertCompatible($data['risk_policy'] ?? null, isset($data['fixed_volume_micros']) ? (int) $data['fixed_volume_micros'] : null);
+        $canonical = ['multiplier_bps' => (int) $data['multiplier_bps'],
             'fixed_volume_micros' => isset($data['fixed_volume_micros']) ? (int) $data['fixed_volume_micros'] : null,
             'symbols' => $symbols, 'opening_policy' => $this->normalizeOpeningPolicy($data['opening_policy'] ?? null)];
+
+        return ($data['risk_policy'] ?? null) === null ? $canonical : [...$canonical, 'risk_policy' => $risk->normalizePolicy($data['risk_policy'])];
     }
 
     /** @param array<string, mixed> $data Validated portable settings. */

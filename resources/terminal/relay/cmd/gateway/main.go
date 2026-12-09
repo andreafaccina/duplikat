@@ -22,6 +22,7 @@ func main() {
 
 	relay, err := gateway.New(gateway.Config{
 		LaravelURL: *laravel, AllowLocalHTTP: *allowLocalHTTP, MaxSessions: *maxSessions,
+		WakeToken: os.Getenv("DUPLIKAT_WAKE_TOKEN"),
 	})
 	if err != nil {
 		log.Fatal(err)
