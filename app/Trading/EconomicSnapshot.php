@@ -33,7 +33,8 @@ class EconomicSnapshot
             || ! in_array([$account->platform, $account->mode, $snapshot['source'] ?? null], [
                 ['mt4', 'terminal_demo', 'terminal_broker'], ['mt5', 'terminal_demo', 'terminal_broker'],
                 ['ctrader', 'ctrader_demo', 'ctrader_broker'],
-            ], true) || ! $this->fresh($snapshot['observed_at'] ?? null)) {
+                ['mt4', 'terminal_live', 'terminal_broker'], ['mt5', 'terminal_live', 'terminal_broker'], ['ctrader', 'ctrader_live', 'ctrader_broker'],
+            ], true) || ! app(TradingEnvironment::class)->accountAllowed($account) || ! $this->fresh($snapshot['observed_at'] ?? null)) {
             return false;
         }
         foreach (['balance', 'equity', 'unrealized_pnl'] as $field) {

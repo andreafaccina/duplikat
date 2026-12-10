@@ -4,10 +4,14 @@ namespace App\Console\Commands;
 
 use App\Models\CTraderConnection;
 use App\Services\CTraderOAuth;
+use App\Trading\CTrader\AsyncDemoClientContract;
 use App\Trading\CTrader\ConnectionLease;
+use App\Trading\CTrader\DemoClient;
 use App\Trading\CTrader\DemoClientFactory;
 use App\Trading\CTrader\DemoCopier;
 use App\Trading\CTrader\ProtocolException;
+use App\Trading\CTrader\WorkerFinancialHistory;
+use App\Trading\TradingEnvironment;
 use Illuminate\Console\Command;
 use Illuminate\Support\Sleep;
 use Illuminate\Support\Str;
@@ -19,7 +23,7 @@ class CTraderWork extends Command
 
     protected $description = 'Mantiene il collegamento cTrader demo e copia le posizioni con riconciliazione persistente';
 
-    public function handle(CTraderOAuth $oauth, DemoClientFactory $factory, DemoCopier $copier, ConnectionLease $leases): int
+    public function handle(CTraderOAuth $oauth, DemoClientFactory $factory, DemoCopier $copier, ConnectionLease $leases, WorkerFinancialHistory $financial): int
     {
         if (! $oauth->configured()) {
             $this->error('Configurare CTRADER_CLIENT_ID, CTRADER_CLIENT_SECRET e CTRADER_REDIRECT_URI sul server.');
@@ -51,14 +55,18 @@ class CTraderWork extends Command
                 try {
                     $leases->renew($connectionId, $owner);
                     $connection->refresh();
+                    if (in_array($connection->maintenance_state, ['requested', 'running'], true) || ! app(TradingEnvironment::class)->enabled($connection->environment ?? 'demo')) {
+                        return self::SUCCESS;
+                    }
                     $token = $oauth->accessToken($connection);
                     $currentTokenFingerprint = hash('sha256', $token);
-                    if ($client && $tokenFingerprint !== $currentTokenFingerprint) {
+                    if ($client && ($tokenFingerprint !== $currentTokenFingerprint || ($client instanceof DemoClient && $client->environment() !== ($connection->environment ?? 'demo')))) {
                         $client->close();
                         $client = null;
                     }
                     if (! $client) {
-                        $client = $factory->make();
+                        $financial->reset($connectionId);
+                        $client = ($connection->environment ?? 'demo') === 'demo' ? $factory->make() : $factory->makeEnvironment('live');
                         $client->connect();
                         $tokenFingerprint = $currentTokenFingerprint;
                         $needsReconciliation = true;
@@ -82,6 +90,12 @@ class CTraderWork extends Command
                     }
                     if ($events !== []) {
                         $needsReconciliation = true;
+                    } elseif ($client instanceof AsyncDemoClientContract) {
+                        try {
+                            $financial->tick($connection, $client, $token, $owner);
+                        } catch (Throwable) {
+                            $financial->reset($connectionId);
+                        }
                     }
                 } catch (Throwable $e) {
                     $client?->close();

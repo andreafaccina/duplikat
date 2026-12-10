@@ -7,6 +7,7 @@ use App\Models\TerminalNettingAllocation;
 use App\Models\TerminalNettingCommand;
 use App\Models\TerminalNettingLedger;
 use App\Services\Billing\Entitlements;
+use App\Trading\TradingEnvironment;
 use Brick\Math\BigDecimal;
 use Illuminate\Support\Facades\DB;
 
@@ -18,7 +19,8 @@ class NettingProof
     {
         $snapshot = $link->snapshot;
         $proof = $snapshot?->netting_proof;
-        if ($link->platform !== 'mt5' || $link->account->account_type !== 'NETTED' || $link->account->mode !== 'terminal_demo'
+        if ($link->platform !== 'mt5' || $link->account->account_type !== 'NETTED' || ! app(TradingEnvironment::class)->accountAllowed($link->account)
+            || ($snapshot?->account_state['demo'] ?? true) !== (app(TradingEnvironment::class)->forAccount($link->account) === 'demo')
             || $link->status !== 'online' || ! $link->lease_expires_at?->isFuture() || ! $snapshot?->continuity_ok
             || ! $snapshot->observed_at->gt(now()->subSeconds(30)) || ! ($snapshot->account_state['connected'] ?? false)
             || ! is_array($proof) || ($proof['version'] ?? null) !== 1 || ($proof['complete'] ?? null) !== true

@@ -1,0 +1,53 @@
+name: Signed Windows agent
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Monotonic release version (e.g. 1.0.0)'
+        required: true
+        type: string
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: windows-latest
+    environment: windows-signing
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.x'
+          cache: false
+      - run: go test ./...
+        working-directory: resources/terminal/relay
+      - name: Create signed package without publishing it
+        shell: pwsh
+        env:
+          DUPLIKAT_RELEASE_VERSION: ${{ inputs.version }}
+          DUPLIKAT_SIGNING_PFX_BASE64: ${{ secrets.WINDOWS_SIGNING_PFX_BASE64 }}
+          DUPLIKAT_SIGNING_PASSWORD: ${{ secrets.WINDOWS_SIGNING_PASSWORD }}
+        run: |
+          $privateDir = Join-Path $env:RUNNER_TEMP 'duplikat-signing'
+          New-Item -ItemType Directory -Path $privateDir | Out-Null
+          $pfx = Join-Path $privateDir 'publisher.pfx'
+          $passwordFile = Join-Path $privateDir 'password'
+          try {
+            if (-not $env:DUPLIKAT_SIGNING_PFX_BASE64 -or -not $env:DUPLIKAT_SIGNING_PASSWORD) { throw 'Configure signing credentials in the protected windows-signing environment.' }
+            [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:DUPLIKAT_SIGNING_PFX_BASE64))
+            [IO.File]::WriteAllText($passwordFile, $env:DUPLIKAT_SIGNING_PASSWORD)
+            $env:DUPLIKAT_SIGNING_PFX_BASE64 = $null
+            $env:DUPLIKAT_SIGNING_PASSWORD = $null
+            ./resources/terminal/windows/New-Release.ps1 -Version $env:DUPLIKAT_RELEASE_VERSION -CertificatePath $pfx -CertificatePasswordFile $passwordFile -OutputDirectory (Join-Path $env:RUNNER_TEMP 'duplikat-release')
+          } finally {
+            if (Test-Path -LiteralPath $pfx) { Remove-Item -LiteralPath $pfx -Force }
+            if (Test-Path -LiteralPath $passwordFile) { Remove-Item -LiteralPath $passwordFile -Force }
+          }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: signed-windows-agent
+          path: |
+            ${{ runner.temp }}/duplikat-release/*.zip
+            ${{ runner.temp }}/duplikat-release/manifest.json
+            ${{ runner.temp }}/duplikat-release/manifest.sig
+            ${{ runner.temp }}/duplikat-release/publisher.cer
+          if-no-files-found: error

@@ -90,6 +90,25 @@ class TerminalFinancialTest extends TestCase
         $this->assertDatabaseHas('financial_sync_windows', ['trading_account_id' => $link->trading_account_id, 'complete' => false, 'reason' => 'loaded_history_only']);
     }
 
+    public function test_live_history_requires_server_opt_in_and_matching_account_environment(): void
+    {
+        [$link, $token] = $this->reporter();
+        $data = $this->identity($link);
+        $data['account']['demo'] = false;
+        $data['account']['live_opt_in'] = true;
+        $link->account->update(['mode' => 'terminal_live']);
+        config(['trading.live_enabled' => false]);
+        $this->withToken($token)->postJson('/api/terminal/v1/financial/plan', $data)->assertUnprocessable();
+        config(['trading.live_enabled' => true]);
+        $missingConsent = $data;
+        unset($missingConsent['account']['live_opt_in']);
+        $this->withToken($token)->postJson('/api/terminal/v1/financial/plan', $missingConsent)->assertUnprocessable();
+        $this->withToken($token)->postJson('/api/terminal/v1/financial/plan', $data)->assertOk()->assertSeeText('HISTORY|');
+        $data['account']['demo'] = true;
+        $this->withToken($token)->postJson('/api/terminal/v1/financial/plan', $data)->assertForbidden();
+        $this->assertDatabaseCount('financial_deals', 0);
+    }
+
     public function test_server_owns_pagination_and_certifies_only_after_the_last_page(): void
     {
         [$link, $token] = $this->reporter();

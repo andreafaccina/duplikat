@@ -14,6 +14,7 @@ use App\Trading\MasterSources;
 use App\Trading\OpeningPolicy;
 use App\Trading\PositionLimit;
 use App\Trading\SymbolExposureLimit;
+use App\Trading\TradingEnvironment;
 use App\Trading\VolumeSizer;
 
 class TerminalDelivery
@@ -31,7 +32,9 @@ class TerminalDelivery
             return app(NettingDelivery::class)->claim($link);
         }
         if ($link->status !== 'online' || ! $link->lease_expires_at?->isFuture() || ! $link->last_seen_at?->gt(now()->subSeconds(15))
-            || $link->account->mode !== 'terminal_demo' || $link->account->account_type === 'NETTED' || ! $link->snapshot?->continuity_ok
+            || ! app(TradingEnvironment::class)->accountAllowed($link->account)
+            || ($link->snapshot?->account_state['demo'] ?? true) !== (app(TradingEnvironment::class)->forAccount($link->account) === 'demo')
+            || $link->account->account_type === 'NETTED' || ! $link->snapshot?->continuity_ok
             || ! $link->snapshot->observed_at->gt(now()->subSeconds(30)) || ! $link->snapshot->account_state['connected'] || ! $link->snapshot->account_state['trade_allowed']) {
             return null;
         }
@@ -91,9 +94,19 @@ class TerminalDelivery
             return 'symbol_mapping_changed';
         }
         $masterAccount = TradingAccount::where('user_id', $follower->user_id)->find($rule->master_account_id);
+        if (! $masterAccount || ! app(TradingEnvironment::class)->accountAllowed($masterAccount, app(TradingEnvironment::class)->forAccount($follower->account))) {
+            return 'trading_environment_mismatch';
+        }
         $master = $masterAccount ? $this->masterSources->terminal($masterAccount) : null;
         if ($master === null) {
             return 'source_snapshot_unavailable';
+        }
+        $current = collect($master['positions'])->first(fn (array $position): bool => (string) $position['position_ref'] === (string) $copy->source_position_ref);
+        if ($current === null) {
+            return 'source_position_closed';
+        }
+        if ($current['symbol'] !== $copy->symbol || $current['side'] !== $copy->side || (int) $current['volume_micros'] !== (int) $copy->source_initial_volume_micros) {
+            return 'source_position_changed';
         }
         $sourceSpec = collect($master['symbols'])->firstWhere('name', $copy->symbol);
         $targetSpec = collect($follower->snapshot->symbols)->firstWhere('name', $target);

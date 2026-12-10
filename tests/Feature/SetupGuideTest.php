@@ -331,7 +331,7 @@ class SetupGuideTest extends TestCase
 
         $response = $this->actingAs($owner)->getJson('/api/v1/setup-guide?source=terminals')->assertOk();
 
-        $this->assertSame(['generated_at', 'source', 'progress', 'steps'], array_keys($response->json()));
+        $this->assertSame(['generated_at', 'source', 'environment', 'progress', 'steps'], array_keys($response->json()));
         foreach ($response->json('steps') as $step) {
             $this->assertContains($step['action'], ['security', 'accounts', 'terminals', 'ctrader', 'rules', 'activity', 'monitoring', 'cockpit']);
             $this->assertSame($step['status'] === 'complete' ? ['key', 'status', 'required', 'action'] : ['key', 'status', 'required', 'action', 'detail_code'], array_keys($step));

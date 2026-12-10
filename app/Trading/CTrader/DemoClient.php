@@ -7,8 +7,14 @@ use Illuminate\Support\Sleep;
 use Illuminate\Support\Str;
 use Throwable;
 
-class DemoClient implements DemoClientContract
+class DemoClient implements AsyncDemoClientContract
 {
+    /** @var array{id:string,account:string,expected:int,deadline:float}|null */
+    private ?array $readInFlight = null;
+
+    /** @var array{id:string,response:?array,error:?string}|null */
+    private ?array $readResult = null;
+
     /** @var list<int> */
     private const MUTATIONS = [2106, 2108, 2109, 2110, 2111];
 
@@ -47,6 +53,7 @@ class DemoClient implements DemoClientContract
         private float $timeoutSeconds = 10,
         ?Closure $clock = null,
         ?Closure $pause = null,
+        private string $environment = 'demo',
     ) {
         $this->clock = $clock ?? static fn (): float => hrtime(true) / 1_000_000_000;
         $this->pause = $pause ?? static fn (float $seconds) => Sleep::usleep((int) ceil($seconds * 1_000_000));
@@ -77,6 +84,11 @@ class DemoClient implements DemoClientContract
 
             throw new ProtocolException('CONNECTION_FAILED');
         }
+    }
+
+    public function environment(): string
+    {
+        return $this->environment;
     }
 
     /**
@@ -119,6 +131,9 @@ class DemoClient implements DemoClientContract
                 }
 
                 $messageType = (int) ($message['payloadType'] ?? 0);
+                if ($this->routeRead($message)) {
+                    continue;
+                }
                 $response = $message['payload'] ?? [];
                 if (! is_array($response)) {
                     throw new ProtocolException('INVALID_MESSAGE');
@@ -243,6 +258,9 @@ class DemoClient implements DemoClientContract
                 if ($message === null) {
                     break;
                 }
+                if ($this->routeRead($message)) {
+                    continue;
+                }
                 if (in_array((int) ($message['payloadType'] ?? 0), self::CHANGE_EVENTS, true)) {
                     $this->rememberEvent($message);
                 }
@@ -272,6 +290,9 @@ class DemoClient implements DemoClientContract
             while ($this->now() < $deadline) {
                 $this->heartbeatIfDue();
                 $message = $this->socket->receive(min(1.0, max(0.001, $deadline - $this->now())));
+                if ($message !== null && $this->routeRead($message)) {
+                    return [];
+                }
                 if ($message !== null && in_array((int) ($message['payloadType'] ?? 0), self::CHANGE_EVENTS, true)) {
                     $this->rememberEvent($message);
                     $this->drain();
@@ -296,7 +317,65 @@ class DemoClient implements DemoClientContract
     {
         $this->connected = false;
         $this->authenticatedAccounts = [];
+        $this->readInFlight = null;
+        $this->readResult = null;
         $this->socket->close();
+    }
+
+    public function beginRead(int $type, array $payload, int $expectedType): ?string
+    {
+        $expected = match ($type) {
+            2121 => 2122,2112 => 2113,2133 => 2134,2143 => 2144,default => null
+        };
+        if ($expected !== $expectedType || ! isset($payload['ctidTraderAccountId']) || ! isset($this->authenticatedAccounts[(string) $payload['ctidTraderAccountId']])) {
+            throw new ProtocolException('ASYNC_READ_NOT_ALLOWED');
+        }
+        $now = $this->now();
+        if (! $this->connected || $this->requestInProgress || $this->readInFlight !== null || $this->readResult !== null
+            || $this->pendingEvents !== [] || ($this->lastSentAt !== null && $now - $this->lastSentAt < 0.025)
+            || (in_array($type, self::HISTORY_REQUESTS, true) && $this->lastHistoryAt !== null && $now - $this->lastHistoryAt < 0.25)) {
+            return null;
+        }
+        $id = (string) Str::uuid();
+        $this->readInFlight = ['id' => $id, 'account' => (string) $payload['ctidTraderAccountId'], 'expected' => $expectedType, 'deadline' => $now + $this->timeoutSeconds];
+        try {
+            $this->send($type, $payload, $id);
+        } catch (Throwable $exception) {
+            $this->readInFlight = null;
+            throw $exception;
+        }
+
+        return $id;
+    }
+
+    public function takeRead(): ?array
+    {
+        if ($this->readInFlight !== null && $this->now() >= $this->readInFlight['deadline']) {
+            $this->readResult = ['id' => $this->readInFlight['id'], 'response' => null, 'error' => 'financial_read_timeout'];
+            $this->readInFlight = null;
+        }
+        $result = $this->readResult;
+        $this->readResult = null;
+
+        return $result;
+    }
+
+    private function routeRead(array $message): bool
+    {
+        if ($this->readInFlight === null || ($message['clientMsgId'] ?? null) !== $this->readInFlight['id']) {
+            return false;
+        }
+        $read = $this->readInFlight;
+        $type = (int) ($message['payloadType'] ?? 0);
+        if (in_array($type, self::CHANGE_EVENTS, true)) {
+            return false;
+        }
+        $payload = $message['payload'] ?? null;
+        $valid = $type === $read['expected'] && is_array($payload) && (string) ($payload['ctidTraderAccountId'] ?? '') === $read['account'];
+        $this->readResult = ['id' => $read['id'], 'response' => $valid ? $payload : null, 'error' => $valid ? null : 'financial_read_rejected'];
+        $this->readInFlight = null;
+
+        return true;
     }
 
     /** @param array<string, mixed> $message */

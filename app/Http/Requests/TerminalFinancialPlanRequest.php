@@ -3,6 +3,7 @@
 namespace App\Http\Requests;
 
 use App\Models\TerminalLink;
+use App\Trading\TradingEnvironment;
 use Illuminate\Contracts\Validation\ValidationRule;
 use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Validation\Validator;
@@ -26,11 +27,12 @@ class TerminalFinancialPlanRequest extends FormRequest
     {
         return [
             'observed_at' => ['required', 'integer', 'min:1', 'max:9007199254740991'],
-            'account' => ['required', 'array:platform,login,server,demo,currency'],
+            'account' => ['required', 'array:platform,login,server,demo,live_opt_in,currency'],
             'account.platform' => ['required', 'in:mt4,mt5'],
             'account.login' => ['required', 'string', 'regex:/^[1-9][0-9]{0,19}$/D'],
             'account.server' => ['required', 'string', 'max:80'],
-            'account.demo' => ['required', 'accepted', 'boolean'],
+            'account.demo' => ['required', 'boolean'],
+            'account.live_opt_in' => ['sometimes', 'boolean'],
             'account.currency' => ['required', 'string', 'regex:/^[A-Z]{3}$/D'],
         ];
     }
@@ -47,8 +49,11 @@ class TerminalFinancialPlanRequest extends FormRequest
                     $validator->errors()->add($field, 'È richiesto un intero JSON.');
                 }
             }
-            if ($this->input('account.demo') !== true) {
-                $validator->errors()->add('account.demo', 'È richiesto un conto demo.');
+            if (! is_bool($this->input('account.demo')) || $this->has('account.live_opt_in') && ! is_bool($this->input('account.live_opt_in'))) {
+                $validator->errors()->add('account.demo', 'È richiesto un ambiente booleano JSON.');
+            }
+            if ($this->input('account.demo') === false && ($this->input('account.live_opt_in') !== true || ! app(TradingEnvironment::class)->enabled('live'))) {
+                $validator->errors()->add('account.live_opt_in', 'L’ambiente live richiede autorizzazione esplicita sul server e nel reporter.');
             }
         }];
     }

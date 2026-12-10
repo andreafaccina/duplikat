@@ -15,6 +15,7 @@ use App\Services\Billing\Entitlements;
 use App\Trading\OpeningPolicy;
 use App\Trading\PositionLimit;
 use App\Trading\SymbolExposureLimit;
+use App\Trading\TradingEnvironment;
 use App\Trading\VolumeSizer;
 use Brick\Math\BigDecimal;
 use Brick\Math\BigInteger;
@@ -578,7 +579,9 @@ class PendingOrderCopier
     private function scope(CTraderConnection $connection, ?TradingAccount $master, ?TradingAccount $follower): bool
     {
         return $master !== null && $follower !== null && $master->id !== $follower->id && $master->user_id === $connection->user_id && $follower->user_id === $connection->user_id
-            && $master->mode === 'ctrader_demo' && $follower->mode === 'ctrader_demo' && $master->account_type === 'HEDGED' && $follower->account_type === 'HEDGED'
+            && app(TradingEnvironment::class)->accountAllowed($master, $connection->environment ?? 'demo')
+            && app(TradingEnvironment::class)->accountAllowed($follower, $connection->environment ?? 'demo')
+            && $master->platform === 'ctrader' && $follower->platform === 'ctrader' && $master->account_type === 'HEDGED' && $follower->account_type === 'HEDGED'
             && $master->ctrader_connection_id === $connection->id && $follower->ctrader_connection_id === $connection->id;
     }
 
@@ -586,7 +589,8 @@ class PendingOrderCopier
     {
         $owner = User::whereKey($connection->user_id)->lockForUpdate()->firstOrFail();
         $current = CTraderConnection::whereKey($connection->id)->lockForUpdate()->firstOrFail();
-        if ($current->user_id !== $owner->id || $current->lease_owner !== $leaseOwner || ! $current->lease_expires_at?->isFuture() || $current->status === 'revoked') {
+        if ($current->user_id !== $owner->id || $current->lease_owner !== $leaseOwner || ! $current->lease_expires_at?->isFuture() || $current->status === 'revoked'
+            || ($current->environment ?? 'demo') !== ($connection->environment ?? 'demo') || ! app(TradingEnvironment::class)->enabled($current->environment ?? 'demo')) {
             throw new RuntimeException('ctrader_worker_lease_lost');
         }
 

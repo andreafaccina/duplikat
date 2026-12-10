@@ -18,6 +18,7 @@ use App\Trading\MasterSources;
 use App\Trading\OpeningPolicy;
 use App\Trading\PositionLimit;
 use App\Trading\SymbolExposureLimit;
+use App\Trading\TradingEnvironment;
 use Brick\Math\BigDecimal;
 use Brick\Math\BigInteger;
 use Illuminate\Support\Str;
@@ -47,6 +48,9 @@ class NettingCoordinator
                 continue;
             }
             $master = TradingAccount::where('user_id', $userId)->find($rule->master_account_id);
+            if (! $master || ! app(TradingEnvironment::class)->accountAllowed($master, app(TradingEnvironment::class)->forAccount($link->account))) {
+                continue;
+            }
             $bundle = $master ? $this->sources->terminal($master) : null;
             if ($bundle === null) {
                 continue;

@@ -1,0 +1,16 @@
+# Optional overlay for distinct gateway node origins on a private TLS network.
+# Merge from repository root with: -f compose.yaml -f infra/gateway-peers.compose.yaml
+services:
+  gateway:
+    environment:
+      DUPLIKAT_PEER_ORIGINS: ${DUPLIKAT_PEER_ORIGINS:?Set fixed peer origins as a JSON array}
+      DUPLIKAT_PEER_SECRET_FILE: /run/secrets/gateway_peer_secret
+    secrets:
+      - source: gateway_peer_secret
+        target: gateway_peer_secret
+  proxy:
+    environment:
+      DUPLIKAT_PEER_CIDRS: ${DUPLIKAT_PEER_CIDRS:?Set only the other gateway nodes private addresses}
+secrets:
+  gateway_peer_secret:
+    file: ${DUPLIKAT_PEER_SECRET_PATH:?Set absolute private peer secret file}

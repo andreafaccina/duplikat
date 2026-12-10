@@ -1,4 +1,30 @@
 groups:
+  - name: duplikat-backups
+    rules:
+      - alert: DuplikatAlertmanagerUnavailable
+        expr: up{job="alertmanager"} == 0 or absent(up{job="alertmanager"})
+        for: 5m
+        labels: {severity: critical}
+        annotations: {summary: "Alertmanager non raggiungibile: verificare dal monitor esterno"}
+      - alert: DuplikatBackupMetricsMissing
+        expr: up{job="duplikat-operations"} == 0 or absent(up{job="duplikat-operations"})
+        for: 5m
+        labels: {severity: critical}
+        annotations: {summary: "Stato backup assente: controllare timer e raccolta metriche"}
+      - alert: DuplikatBackupFailed
+        expr: duplikat_backup_failed > 0
+        for: 2m
+        labels: {severity: critical}
+        annotations: {summary: "Backup locale o verifica copia esterna falliti"}
+      - alert: DuplikatOffsiteBackupStale
+        expr: time() - duplikat_backup_offsite_success_timestamp_seconds > 93600
+        for: 5m
+        labels: {severity: critical}
+        annotations: {summary: "Nessun backup esterno verificato nelle ultime 26 ore"}
+      - alert: DuplikatAlertDeliveryFailed
+        expr: increase(alertmanager_notifications_failed_total[10m]) > 0
+        labels: {severity: critical}
+        annotations: {summary: "Consegna notifiche infrastrutturali fallita: usare il monitor esterno"}
   - name: duplikat-runtime
     rules:
       - alert: DuplikatScrapeUnavailable

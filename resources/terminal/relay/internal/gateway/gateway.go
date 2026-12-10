@@ -44,6 +44,8 @@ type Config struct {
 	KeepAlive      time.Duration
 	MaxSessions    int
 	WakeToken      string
+	PeerOrigins    []string
+	PeerSecret     string
 }
 
 type identity struct {
@@ -71,6 +73,7 @@ type Gateway struct {
 	closed      bool
 	wakeEnabled bool
 	wakeAuth    [sha256.Size]byte
+	peers       *peerWake
 }
 
 func New(config Config) (*Gateway, error) {
@@ -98,7 +101,7 @@ func New(config Config) (*Gateway, error) {
 	transport.MaxIdleConnsPerHost = 128
 	transport.ResponseHeaderTimeout = config.RequestTimeout
 	transport.MaxResponseHeaderBytes = 16 << 10
-	return &Gateway{
+	relay := &Gateway{
 		base: base,
 		client: &http.Client{
 			Timeout:   config.RequestTimeout,
@@ -110,7 +113,13 @@ func New(config Config) (*Gateway, error) {
 		writeWait: config.WriteTimeout, keepAlive: config.KeepAlive,
 		maxSessions: config.MaxSessions, sessions: make(map[identity]*session),
 		wakeEnabled: config.WakeToken != "", wakeAuth: sha256.Sum256([]byte("Bearer " + config.WakeToken)),
-	}, nil
+	}
+	relay.peers, err = newPeerWake(config)
+	if err != nil {
+		transport.CloseIdleConnections()
+		return nil, err
+	}
+	return relay, nil
 }
 
 func validateTarget(raw string, allowLocalHTTP bool) (string, error) {
@@ -151,6 +160,8 @@ func (gateway *Gateway) ServeHTTP(writer http.ResponseWriter, request *http.Requ
 		gateway.stream(writer, request)
 	case "/internal/wake":
 		gateway.wakeHint(writer, request)
+	case "/internal/peer-wake":
+		gateway.peerWakeHint(writer, request)
 	default:
 		http.NotFound(writer, request)
 	}
@@ -271,6 +282,13 @@ func (gateway *Gateway) exchange(writer http.ResponseWriter, request *http.Reque
 }
 
 func (gateway *Gateway) wake(scope string, links []uint64) {
+	gateway.wakeLocal(scope, links)
+	if gateway.peers != nil {
+		gateway.peers.enqueue(scope, links)
+	}
+}
+
+func (gateway *Gateway) wakeLocal(scope string, links []uint64) {
 	gateway.mu.Lock()
 	defer gateway.mu.Unlock()
 	for _, link := range links {
@@ -457,5 +475,8 @@ func (gateway *Gateway) Close() {
 		active.cancel()
 	}
 	gateway.mu.Unlock()
+	if gateway.peers != nil {
+		gateway.peers.close()
+	}
 	gateway.client.CloseIdleConnections()
 }

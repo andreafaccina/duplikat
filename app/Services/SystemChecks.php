@@ -19,11 +19,14 @@ class SystemChecks
         'users', 'password_reset_tokens', 'sessions', 'cache', 'cache_locks', 'jobs', 'job_batches', 'failed_jobs',
         'trading_accounts', 'copy_rules', 'copy_rule_templates', 'trade_events', 'copy_executions', 'paper_positions', 'audit_entries',
         'terminal_links', 'terminal_snapshots', 'terminal_copies', 'terminal_commands',
+        'terminal_event_streams', 'terminal_master_events',
         'ctrader_connections', 'ctrader_symbols', 'ctrader_copies', 'ctrader_commands',
+        'ctrader_financial_cursors',
         'broker_position_snapshots', 'master_position_states', 'ctrader_pending_orders',
         'terminal_netting_ledgers', 'terminal_netting_allocations', 'terminal_netting_commands', 'runtime_heartbeats',
         'financial_deals', 'financial_deal_revisions', 'financial_sync_windows', 'financial_equity_snapshots',
         'billing_plans', 'billing_subscriptions', 'billing_checkouts', 'billing_invoices', 'billing_webhook_events',
+        'billing_plan_changes', 'billing_refunds', 'billing_receipts',
         'billing_usage_periods', 'billing_usages', 'billing_provider_settings', 'billing_mandates', 'billing_renewals', 'operational_alerts', 'report_exports',
     ];
 

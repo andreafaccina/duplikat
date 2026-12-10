@@ -213,6 +213,8 @@ services:
     image: duplikat-backup:${DUPLIKAT_RELEASE:-local}
     build: {context: ., dockerfile: infra/backup/Dockerfile}
     profiles: [backup]
+    cpus: "0.5"
+    mem_limit: ${DUPLIKAT_BACKUP_MEMORY_LIMIT:-512m}
     init: true
     entrypoint: ["/bin/bash", "/opt/duplikat-client-entrypoint.sh"]
     command: ["/opt/duplikat-backup/backup.sh"]
@@ -234,6 +236,64 @@ services:
     security_opt: ["no-new-privileges:true"]
     depends_on:
       mysql: {condition: service_healthy}
+  offsite:
+    image: duplikat-operations:${DUPLIKAT_RELEASE:-local}
+    build: {context: ., target: operations}
+    profiles: [offsite]
+    cpus: "0.25"
+    mem_limit: 128m
+    # Match the owner of private 0700/0600 ciphertext in the pinned MySQL image.
+    user: "999:999"
+    init: true
+    environment:
+      OFFSITE_ENDPOINT: ${OFFSITE_ENDPOINT:-}
+      OFFSITE_REGION: ${OFFSITE_REGION:-}
+      OFFSITE_BUCKET: ${OFFSITE_BUCKET:-}
+      OFFSITE_PREFIX: ${OFFSITE_PREFIX:-duplikat/production}
+      OFFSITE_CONDITIONAL_WRITES: ${OFFSITE_CONDITIONAL_WRITES:-false}
+      OFFSITE_ACCESS_KEY_FILE: /run/secrets/offsite_access_key
+      OFFSITE_SECRET_KEY_FILE: /run/secrets/offsite_secret_key
+    secrets: [offsite_access_key, offsite_secret_key]
+    networks: [frontend]
+    volumes: ["backupdata:/var/backups/duplikat:ro"]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+  ops-exporter:
+    image: duplikat-operations:${DUPLIKAT_RELEASE:-local}
+    build: {context: ., target: operations}
+    profiles: [observability]
+    command: ["serve-metrics"]
+    networks: [frontend]
+    volumes:
+      - type: bind
+        source: ${DUPLIKAT_OPERATIONS_STATE_DIR:-/var/lib/duplikat-operations}
+        target: /state
+        read_only: true
+        bind: {create_host_path: false}
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    logging: {driver: json-file, options: {max-size: "10m", max-file: "3"}}
+  alertmanager:
+    image: prom/alertmanager:v0.35.1@sha256:4e3d029e69c7f61dd53a2b31a3dc427a2b81736cffca185c0854075e07969e36
+    profiles: [alerting]
+    command: ["--config.file=/etc/alertmanager/alertmanager.yml", "--storage.path=/alertmanager", "--cluster.listen-address=", "--log.level=warn"]
+    networks: [frontend]
+    secrets: [alert_smtp_password]
+    volumes:
+      - type: bind
+        source: ${DUPLIKAT_ALERTMANAGER_CONFIG:-./secrets/alertmanager.yml}
+        target: /etc/alertmanager/alertmanager.yml
+        read_only: true
+        bind: {create_host_path: false}
+      - alertmanagerdata:/alertmanager
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    logging: {driver: json-file, options: {max-size: "10m", max-file: "3"}}
   restore-mysql:
     image: mysql:8.4@sha256:32e5836cf9530d670b55a27114f647c7d6bca27efacb87b47f83b41e7362c378
     profiles: [restore-drill]
@@ -307,6 +367,7 @@ volumes:
   prometheusdata:
   backupdata:
   restoredata:
+  alertmanagerdata:
 secrets:
   app_key: {file: "${DUPLIKAT_SECRETS_DIR:-./secrets}/app_key"}
   db_root_password: {file: "${DUPLIKAT_SECRETS_DIR:-./secrets}/db_root_password"}
@@ -323,3 +384,6 @@ secrets:
   mail_password: {file: "${DUPLIKAT_SECRETS_DIR:-./secrets}/mail_password"}
   backup_passphrase: {file: "${DUPLIKAT_SECRETS_DIR:-./secrets}/backup_passphrase"}
   restore_root_password: {file: "${DUPLIKAT_SECRETS_DIR:-./secrets}/restore_root_password"}
+  offsite_access_key: {file: "${DUPLIKAT_SECRETS_DIR:-./secrets}/offsite_access_key"}
+  offsite_secret_key: {file: "${DUPLIKAT_SECRETS_DIR:-./secrets}/offsite_secret_key"}
+  alert_smtp_password: {file: "${DUPLIKAT_SECRETS_DIR:-./secrets}/alert_smtp_password"}

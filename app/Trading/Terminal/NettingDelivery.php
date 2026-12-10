@@ -8,6 +8,7 @@ use App\Models\TerminalNettingCommand;
 use App\Models\TradingAccount;
 use App\Services\Billing\Entitlements;
 use App\Trading\MasterSources;
+use App\Trading\TradingEnvironment;
 use Brick\Math\BigInteger;
 
 class NettingDelivery
@@ -41,6 +42,9 @@ class NettingDelivery
         }
         if ($command->kind === 'open') {
             $master = TradingAccount::where('user_id', $link->user_id)->find($command->copy->rule->master_account_id);
+            if (! $master || ! app(TradingEnvironment::class)->accountAllowed($master, app(TradingEnvironment::class)->forAccount($link->account))) {
+                return null;
+            }
             $bundle = $master ? $this->sources->terminal($master) : null;
             $source = $bundle ? collect($bundle['positions'])->firstWhere('position_ref', $command->copy->source_position_ref) : null;
             $reason = $source ? null : 'source_snapshot_unavailable';
@@ -63,6 +67,9 @@ class NettingDelivery
             return null;
         } else {
             $master = TradingAccount::where('user_id', $link->user_id)->find($command->copy->rule->master_account_id);
+            if (! $master || ! app(TradingEnvironment::class)->accountAllowed($master, app(TradingEnvironment::class)->forAccount($link->account))) {
+                return null;
+            }
             $bundle = $master ? $this->sources->terminal($master) : null;
             if ($bundle === null) {
                 return null;

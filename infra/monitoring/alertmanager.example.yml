@@ -1,0 +1,20 @@
+# Copy into the private secrets directory; set real sender, recipient and SMTP.
+# This file is deliberately not enabled or mounted by default.
+global:
+  resolve_timeout: 5m
+  smtp_smarthost: smtp.example.com:587
+  smtp_from: alerts@duplikat.trade
+  smtp_auth_username: replace-with-smtp-username
+  smtp_auth_password_file: /run/secrets/alert_smtp_password
+  smtp_require_tls: true
+route:
+  receiver: operations
+  group_by: [alertname, severity]
+  group_wait: 30s
+  group_interval: 5m
+  repeat_interval: 4h
+receivers:
+  - name: operations
+    email_configs:
+      - to: replace-with-operations-email@example.com
+        send_resolved: true

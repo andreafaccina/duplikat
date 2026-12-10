@@ -368,10 +368,11 @@ class AxervePayments
     {
         $existing = BillingInvoice::where('provider', 'bancasella')->where('provider_invoice_id', $paymentId)->first();
         abort_if($existing && ($existing->user_id !== $subscription->user_id || $existing->billing_subscription_id !== $subscription->id), 422, 'Fattura Axerve non corrispondente.');
-        BillingInvoice::firstOrCreate(['provider' => 'bancasella', 'provider_invoice_id' => $paymentId], [
+        $record = BillingInvoice::firstOrCreate(['provider' => 'bancasella', 'provider_invoice_id' => $paymentId], [
             'user_id' => $subscription->user_id, 'billing_subscription_id' => $subscription->id, 'amount_paid' => $amountCents,
             'currency' => $subscription->plan_snapshot['currency'], 'status' => 'paid', 'paid_at' => now(),
         ]);
+        app(PaymentReceipts::class)->record($record);
     }
 
     private function anniversary(CarbonImmutable $date, int $anchorDay): CarbonImmutable

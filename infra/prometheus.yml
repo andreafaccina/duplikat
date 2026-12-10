@@ -3,7 +3,21 @@ global:
   scrape_timeout: 5s
 rule_files:
   - /etc/prometheus/alerts.yml
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets: [alertmanager:9093]
 scrape_configs:
+  - job_name: alertmanager
+    static_configs:
+      - targets: [alertmanager:9093]
+    sample_limit: 500
+    body_size_limit: 256KB
+  - job_name: duplikat-operations
+    static_configs:
+      - targets: [ops-exporter:9116]
+    sample_limit: 20
+    body_size_limit: 32KB
   - job_name: duplikat
     metrics_path: /metrics
     authorization:

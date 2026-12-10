@@ -25,7 +25,7 @@ test('production compose exposes only TLS ingress and isolates MySQL from public
     for (const name of ['proxy', 'web', 'gateway']) assert.equal(Object.hasOwn(config.services[name].networks, 'database'), false);
     assert.equal(config.services.mysql.build.target, 'mysql');
     assert.equal(config.services.gateway.environment.DUPLIKAT_WAKE_TOKEN_FILE, '/run/secrets/gateway_wake_token');
-    assert.ok(config.services.gateway.command.some(value => value === '--laravel=https://copier.example.com'));
+    assert.ok(config.services.gateway.command.some(value => value === '--laravel=https://duplikat.trade'));
     assert.equal(config.services.gateway.command.some(value => value.includes('allow-local-http')), false);
 });
 
@@ -92,6 +92,32 @@ test('secret initialization generates separate credentials without replacing or 
         assert.equal(statSync(directory).mode & 0o777, 0o700);
         assert.equal(statSync(join(directory, 'app_key')).mode & 0o777, 0o444);
     }
+});
+
+test('offsite and alerts receive only their own secrets and private state', () => {
+    const {services} = render(['offsite', 'observability', 'alerting']);
+    assert.deepEqual(services.offsite.secrets.map(item => item.source).sort(), ['offsite_access_key', 'offsite_secret_key']);
+    assert.equal(services.offsite.user, '999:999');
+    assert.equal(services.offsite.volumes[0].read_only, true);
+    assert.equal(Object.hasOwn(services.offsite.networks, 'database'), false);
+    assert.equal(services.offsite.ports, undefined);
+    assert.equal(services['ops-exporter'].secrets, undefined);
+    assert.equal(services['ops-exporter'].ports, undefined);
+    assert.equal(services['ops-exporter'].volumes[0].read_only, true);
+    assert.equal(services['ops-exporter'].volumes[0].bind.create_host_path, false);
+    assert.deepEqual(services.alertmanager.secrets.map(item => item.source), ['alert_smtp_password']);
+    assert.equal(services.alertmanager.ports, undefined);
+    assert.equal(services.alertmanager.volumes[0].bind.create_host_path, false);
+});
+
+test('peer wake overlay requires fixed destinations and mounts a separate private key', () => {
+    const config = JSON.parse(execFileSync('docker', ['compose', '--env-file', '.env.production.example', '-f', 'compose.yaml', '-f', 'infra/gateway-peers.compose.yaml', 'config', '--format', 'json'], { cwd: root, env: { ...process.env, DUPLIKAT_ENV_FILE: '.env.production.example', DUPLIKAT_PEER_ORIGINS: '["https://gateway-b.internal.example"]', DUPLIKAT_PEER_SECRET_PATH: join(root, 'secrets/gateway_peer_secret'), DUPLIKAT_PEER_CIDRS: '10.10.0.12/32' }, encoding: 'utf8' }));
+    const gateway = config.services.gateway;
+    assert.equal(gateway.environment.DUPLIKAT_PEER_ORIGINS, '["https://gateway-b.internal.example"]');
+    assert.equal(gateway.environment.DUPLIKAT_PEER_SECRET_FILE, '/run/secrets/gateway_peer_secret');
+    assert.deepEqual(gateway.secrets.map(item => item.source).sort(), ['gateway_peer_secret', 'gateway_wake_token']);
+    assert.equal(config.services.proxy.environment.DUPLIKAT_PEER_CIDRS, '10.10.0.12/32');
+    assert.equal(gateway.ports, undefined);
 });
 
 test('secret initialization rejects symbolic-link destinations before creating any external file', { skip: process.platform === 'win32' }, t => {

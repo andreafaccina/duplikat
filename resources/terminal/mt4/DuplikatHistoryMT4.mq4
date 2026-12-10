@@ -7,19 +7,21 @@
 input string ServiceUrl="https://your-duplikat.example";
 input string AgentToken="";
 input bool AllowLocalHttp=false;
+input bool AllowLiveTrading=false;
 int history_login=0;
+long history_mode=ACCOUNT_TRADE_MODE_DEMO;
 string history_server="";
 
 bool FinancialIdentityValid()
 {
    return history_login>0 && AccountNumber()==history_login && AccountServer()==history_server && IsConnected() &&
-      AccountInfoInteger(ACCOUNT_TRADE_MODE)==ACCOUNT_TRADE_MODE_DEMO;
+      AccountInfoInteger(ACCOUNT_TRADE_MODE)==history_mode && (history_mode==ACCOUNT_TRADE_MODE_DEMO || (AllowLiveTrading && history_mode==ACCOUNT_TRADE_MODE_REAL));
 }
 
 string FinancialAccountJson()
 {
    return "{\"platform\":\"mt4\",\"login\":"+FinancialJson(IntegerToString(history_login))+",\"server\":"+FinancialJson(history_server)+
-      ",\"demo\":true,\"currency\":"+FinancialJson(AccountCurrency())+"}";
+      ",\"demo\":"+(history_mode==ACCOUNT_TRADE_MODE_DEMO ? "true" : "false")+",\"live_opt_in\":"+(AllowLiveTrading ? "true" : "false")+",\"currency\":"+FinancialJson(AccountCurrency())+"}";
 }
 
 bool FinancialClosedOrder(string &json)
@@ -68,7 +70,7 @@ void FinancialCollect(const long from,const long to,const int index,int &total,i
 
 int OnInit()
 {
-   history_login=AccountNumber(); history_server=AccountServer();
+   history_login=AccountNumber(); history_server=AccountServer(); history_mode=AccountInfoInteger(ACCOUNT_TRADE_MODE);
    if(!FinancialIdentityValid() || !FinancialInitialize(ServiceUrl,AgentToken,AllowLocalHttp)) return INIT_FAILED;
    return EventSetTimer(5) ? INIT_SUCCEEDED : INIT_FAILED;
 }

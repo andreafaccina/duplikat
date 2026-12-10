@@ -1,0 +1,11 @@
+[Unit]
+Description=Daily Duplikat verified offsite backup
+
+[Timer]
+OnCalendar=*-*-* 02:15:00 UTC
+RandomizedDelaySec=300
+Persistent=true
+Unit=duplikat-backup.service
+
+[Install]
+WantedBy=timers.target

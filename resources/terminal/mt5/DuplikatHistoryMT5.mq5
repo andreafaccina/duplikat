@@ -7,19 +7,21 @@
 input string ServiceUrl="https://your-duplikat.example";
 input string AgentToken="";
 input bool AllowLocalHttp=false;
+input bool AllowLiveTrading=false;
 long history_login=0;
+long history_mode=ACCOUNT_TRADE_MODE_DEMO;
 string history_server="";
 
 bool FinancialIdentityValid()
 {
    return history_login>0 && AccountInfoInteger(ACCOUNT_LOGIN)==history_login && AccountInfoString(ACCOUNT_SERVER)==history_server &&
-      AccountInfoInteger(ACCOUNT_TRADE_MODE)==ACCOUNT_TRADE_MODE_DEMO && (bool)TerminalInfoInteger(TERMINAL_CONNECTED);
+      AccountInfoInteger(ACCOUNT_TRADE_MODE)==history_mode && (history_mode==ACCOUNT_TRADE_MODE_DEMO || (AllowLiveTrading && history_mode==ACCOUNT_TRADE_MODE_REAL)) && (bool)TerminalInfoInteger(TERMINAL_CONNECTED);
 }
 
 string FinancialAccountJson()
 {
    return "{\"platform\":\"mt5\",\"login\":"+FinancialJson(IntegerToString(history_login))+",\"server\":"+FinancialJson(history_server)+
-      ",\"demo\":true,\"currency\":"+FinancialJson(AccountInfoString(ACCOUNT_CURRENCY))+"}";
+      ",\"demo\":"+(history_mode==ACCOUNT_TRADE_MODE_DEMO ? "true" : "false")+",\"live_opt_in\":"+(AllowLiveTrading ? "true" : "false")+",\"currency\":"+FinancialJson(AccountInfoString(ACCOUNT_CURRENCY))+"}";
 }
 
 bool FinancialDeal(const ulong ticket,string &json,bool &supported,string &failure)
@@ -120,7 +122,7 @@ void FinancialCollect(const long from,const long to,const int index,int &total,i
 
 int OnInit()
 {
-   history_login=AccountInfoInteger(ACCOUNT_LOGIN); history_server=AccountInfoString(ACCOUNT_SERVER);
+   history_login=AccountInfoInteger(ACCOUNT_LOGIN); history_server=AccountInfoString(ACCOUNT_SERVER); history_mode=AccountInfoInteger(ACCOUNT_TRADE_MODE);
    if(!FinancialIdentityValid() || !FinancialInitialize(ServiceUrl,AgentToken,AllowLocalHttp)) return INIT_FAILED;
    return EventSetTimer(5) ? INIT_SUCCEEDED : INIT_FAILED;
 }

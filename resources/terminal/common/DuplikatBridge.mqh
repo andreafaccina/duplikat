@@ -51,6 +51,8 @@ string bridge_last_fingerprint="";
 ulong bridge_last_upload_micros=0;
 string bridge_configured_symbols[];
 
+#include "DuplikatEvents.mqh"
+
 long BridgeNowMillis()
 {
    return (long)TimeGMT()*1000;
@@ -529,6 +531,12 @@ void BridgePoll()
       bridge_polling=false;
       return;
    }
+   if(ArraySize(lines)<3 || !BridgeEventsAcknowledge(lines[2]))
+   {
+      Print("Duplikat: event journal acknowledgement invalid; no command executed.");
+      bridge_polling=false;
+      return;
+   }
    if(bridge_has_receipt && acknowledgement[2]==bridge_receipt.command_id)
    {
       bridge_has_receipt=false;
@@ -549,6 +557,7 @@ void BridgePoll()
 
 void BridgeShutdown()
 {
+   BridgeEventsClose();
    bridge_token="";
    bridge_pending_body="";
 }

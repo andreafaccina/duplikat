@@ -387,9 +387,23 @@ func validReply(reply string, sequence int64) bool {
 	if len(reply) > 8192 {
 		return false
 	}
-	lines := strings.Split(strings.TrimRight(strings.ReplaceAll(reply, "\r", ""), "\n"), "\n")
-	if len(lines) != 2 {
+	normalized := strings.ReplaceAll(reply, "\r\n", "\n")
+	if strings.Contains(normalized, "\r") {
 		return false
+	}
+	lines := strings.Split(strings.TrimRight(normalized, "\n"), "\n")
+	if len(lines) != 2 && len(lines) != 3 {
+		return false
+	}
+	if len(lines) == 3 {
+		journal := strings.Split(lines[2], "|")
+		if len(journal) != 3 || journal[0] != "DUPLIKATSEQUENCE" || !commandIDPattern.MatchString(journal[1]) {
+			return false
+		}
+		last, err := strconv.ParseUint(journal[2], 10, 53)
+		if err != nil || strconv.FormatUint(last, 10) != journal[2] {
+			return false
+		}
 	}
 	ack := strings.Split(lines[0], "|")
 	if len(ack) != 3 || ack[0] != "OK" || ack[1] != strconv.FormatInt(sequence, 10) || (ack[2] != "" && !commandIDPattern.MatchString(ack[2])) {
@@ -397,14 +411,6 @@ func validReply(reply string, sequence int64) bool {
 	}
 	if lines[1] == "NONE" {
 		return true
-	}
-	if strings.HasPrefix(lines[1], "NETCOMMAND|") {
-		raw := strings.Split(strings.TrimRight(reply, "\r\n"), "\n")
-		if len(raw) != 2 {
-			return false
-		}
-		_, valid := parseCommand(raw[1])
-		return valid
 	}
 	_, valid := parseCommand(lines[1])
 	return valid

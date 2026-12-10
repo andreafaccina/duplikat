@@ -1,5 +1,60 @@
 # Deployment e operazioni
 
+## Configurazione iniziale di duplikat.trade
+
+Verifiche locali della release del 10 dicembre 2026: suite completa SQLite 1.583 pass / 9.522 asserzioni e MySQL 8.4.13 1.583 pass / 9.514 asserzioni. I dieci test di concorrenza, saltati nelle esecuzioni ordinarie, sono stati eseguiti separatamente su MySQL: 10 pass / 122 asserzioni. Browser: 227 scenari passati nell'esecuzione completa di 229; dopo aver aggiornato due selettori dei test al nuovo testo e alla regione corretta, i 13 scenari dei due file interessati sono tutti passati. Nessun errore applicativo rimane aperto da queste verifiche. Go test/vet, controlli PowerShell 5.1 e infrastruttura, build frontend, audit Composer/npm e quattro compilazioni EA sono verdi; gli EA riportano zero errori e zero warning. Non sono prove di capacità commerciale, latenza broker, consegna email, firma con certificato effettivo o installazione SCM reale. Il MySQL isolato di collaudo e il server browser sono stati arrestati a fine verifica.
+
+Il dominio scelto è `duplikat.trade`; `.env.production.example` e callback OAuth lo riportano già. IP, DNS, VPS e account esterni non sono stati attivati. Per il primo collaudo si propone Hetzner in Germania con 4 vCPU/8 GB e Ubuntu 24.04 LTS, Backblaze B2 EU Central per i backup cifrati e UptimeRobot Solo per verifiche esterne ogni minuto. Il dimensionamento è iniziale: misurare carico e latenza verso i broker prima di scegliere i nodi di trading. MT4/MT5 richiedono anche Windows sempre acceso e terminali connessi.
+
+### Backup schedulati e copia esterna
+
+Su AWS S3, oltre a GetObject/PutObject, la chiave necessita di ListBucket sul bucket dedicato affinché HEAD su un nuovo oggetto restituisca 404; senza questo permesso AWS risponde 403 e il client rifiuta l'upload. Non concedere DeleteObject o bypass della retention. Verificare le capacità equivalenti per il provider compatibile scelto. Riferimento: [permessi HeadObject AWS](https://docs.aws.amazon.com/AmazonS3/latest/API/API_HeadObject.html).
+
+Il profilo di backup limita CPU a 0,5 e memoria a 512 MiB per default; offsite usa 0,25 CPU e 128 MiB. Aumentare insieme `DUPLIKAT_BACKUP_MEMORY_LIMIT` e capacità tmpfs quando cresce il dump. Questi limiti riducono la contesa ma non sostituiscono le misure di latenza del database durante il backup. `OFFSITE_CONDITIONAL_WRITES=false` mantiene compatibilità con provider che non dichiarano il supporto If-None-Match: chiavi basate su hash e verifica dei byte rimangono obbligatorie. Abilitare l'opzione solo dopo collaudo del provider.
+
+`duplikat-operations run-backup` avvia il servizio Compose `backup`, richiede la ricevuta con nome e SHA-256, avvia `offsite` e accetta il successo solo dopo una seconda ricevuta che conferma lo stesso hash. Il client S3 firma SigV4, richiede HTTPS, rifiuta redirect, invia soltanto l'archivio cifrato e ne riscarica i byte per verificare dimensione e hash. Le chiavi remote hanno forma `prefix/sha256/nome.tar.gz.gpg`: contenuti diversi non condividono la chiave. Il client usa anche If-None-Match dove il provider lo supporta; richiede GetObject/PutObject e non elimina oggetti. Limite per archivio 5 GiB, senza multipart.
+
+Configurare endpoint regionale, regione, bucket e prefisso in `.env.production`; scrivere le credenziali nei file privati `offsite_access_key` e `offsite_secret_key`. Non usare la chiave principale dell'account cloud. Abilitare retention/versioning o Object Lock secondo il servizio scelto, conservare separatamente la passphrase GPG e provare il ripristino dal download remoto. Prima del collaudo impostare e verificare anche la retention locale: questa versione conserva gli archivi e non cancella automaticamente backup. SQL e APP_KEY corrente sono inclusi; export CSV rigenerabili e chiavi precedenti richiedono le procedure separate già descritte.
+
+Sul server Linux, dalla release verificata:
+
+```sh
+cd resources/terminal/relay
+go build -trimpath -o /tmp/duplikat-operations ./cmd/operations
+sudo install -o root -g root -m 0755 /tmp/duplikat-operations /usr/local/sbin/duplikat-operations
+cd ../../..
+sudo install -d -o root -g root -m 0755 /var/lib/duplikat-operations
+sudo install -m 0644 infra/backup/duplikat-backup.service infra/backup/duplikat-backup.timer /etc/systemd/system/
+docker compose --env-file .env.production --profile backup --profile offsite build backup offsite
+sudo systemctl daemon-reload
+sudo systemctl start duplikat-backup.service
+sudo systemctl enable --now duplikat-backup.timer
+```
+
+Le unità assumono repository in `/opt/duplikat`. Il timer parte alle 02:15 UTC con ritardo casuale fino a cinque minuti e recupera un'esecuzione persa. Il runner ha lock esclusivo e stato atomico in `/var/lib/duplikat-operations/backup.json`: un errore conserva l'ultimo successo, un exit code senza prova non basta. Un lock lasciato da un arresto forzato va rimosso solo dopo aver verificato che nessun backup sia ancora attivo. `--local-only` serve al collaudo locale e non aggiorna il successo esterno. Docker viene comandato dal servizio host amministrativo, senza socket Docker nei processi Laravel. Nessuna unità è stata installata sulla macchina Windows di sviluppo.
+
+### Allarmi interni ed esterni
+
+Il profilo `observability` aggiunge il raccoglitore privato delle metriche backup; creare prima la directory di stato. Copiare `infra/monitoring/alertmanager.example.yml` in `secrets/alertmanager.yml`, inserire mittente, destinatario e SMTP effettivi e scrivere la password in `alert_smtp_password`. Validare con `amtool check-config`, quindi avviare i profili `observability` e `alerting`. Il file di esempio non invia notifiche e non viene attivato automaticamente. Alertmanager non pubblica porte; Prometheus resta su loopback. Gli allarmi coprono stato assente, errore di backup e copia esterna più vecchia di 26 ore, oltre ai controlli applicativi esistenti.
+
+Registrare anche un monitor indipendente HTTPS sul percorso pubblico `/up`, con destinatario email reale e verifica SSL. Provare incidente e ripristino. Serve anche quando VPS, Prometheus o SMTP interno sono indisponibili; gli allarmi sul server stesso non dimostrano che il destinatario sia stato raggiunto. Non esporre `/metrics`, `/health/ready` o token operativi al monitor pubblico. Nessun account storage, monitor o destinatario reale è stato contattato durante lo sviluppo.
+
+### Agente Windows e aggiornamenti firmati
+
+`resources/terminal/windows` contiene builder, installazione, aggiornamento e disinstallazione. L'agente supporta `--service --config=percorso`: usa il Service Control Manager nativo, ascolta soltanto su 127.0.0.1 e gira come LocalService. Configurazione e programmi hanno ACL amministrative; i token ricevuti dagli EA restano in memoria. Installare il servizio non avvia MetaTrader e non esegue ordini.
+
+`New-Release.ps1` richiede certificato di firma RSA di almeno 3072 bit e password letta da file privato. Produce EXE e script con Authenticode, ZIP, manifesto con versione monotona/scadenza, firma RSA-SHA256 e certificato pubblico. Il workflow manuale `windows-release.yml` usa l'ambiente protetto `windows-signing` e produce un artefatto CI, senza pubblicarlo. Richiede i segreti di firma effettivi; nessun certificato è incluso nel repository. Il pacchetto contiene i sorgenti EA e include aggiornati, da compilare in MetaEditor: non include binari EX4/EX5 compilati dalla CI.
+
+Verificare prima firma Authenticode dello script e fingerprint del publisher da un canale affidabile. Da PowerShell amministrativa:
+
+```powershell
+.\Install-Agent.ps1 -PackageDirectory C:\ReleaseDuplikat -PublisherThumbprint FINGERPRINT_VERIFICATO -Upstream https://duplikat.trade -UpdateOrigin https://duplikat.trade
+```
+
+L'installer verifica catena e revoca del certificato, firma/scadenza del manifesto, checksum ZIP e ogni file, percorsi e firma dell'EXE. Le versioni stanno in directory separate: il servizio viene fermato e riconfigurato; se il nuovo agente non raggiunge readiness viene ripristinato il vecchio binario. Rifiuta downgrade, riutilizzo di versione e cambio arbitrario di publisher/origine. Un'installazione incompleta conserva i file per diagnosi e richiede verifica amministrativa prima di riprovare.
+
+`-EnableAutomaticUpdates` abilita esplicitamente un task giornaliero SYSTEM che esegue lo script già installato e protetto. Pubblicare i quattro artefatti firmati sul medesimo origin in `/downloads/agent/windows/`; il contenuto è pubblico ma autenticato dalla firma. Download senza redirect, dimensioni limitate e lock impediscono aggiornamenti concorrenti. Rinnovare il manifesto prima della sua scadenza; la rotazione della chiave richiede una migrazione di trust esplicita. `Uninstall-Agent.ps1` rimuove servizio/task e conserva impostazioni, versioni e journal dei terminali. Sono stati verificati compilazione Go, parser e controlli locali su origine/hash/path; installazione SCM, firma con certificato pubblico e aggiornamento richiedono il collaudo Windows dedicato.
+
 ## Linux / Docker
 Il Compose richiede Docker con container Linux. Nell'ambiente Windows corrente il daemon usa container Windows: non cambiare modalità Docker senza pianificazione degli altri workload. Non è un errore dell'applicazione.
 
@@ -34,9 +89,17 @@ Le metriche includono readiness, code ready/delayed/reserved, età del job pront
 
 `ctrader:supervise` scopre soltanto connessioni autorizzate con token e avvia figli `ctrader:work` entro la concorrenza configurata. Non passa token nei comandi o nei log. I figli conservano il lease con fencing esistente; il parent esclude lease estranei attivi, applica backoff, termina connessioni revocate e drena i processi alla chiusura. `CTRADER_SUPERVISOR_CONCURRENCY` default 8, discovery in lotti default 100. Con `CTRADER_SUPERVISOR_SHARD_COUNT=N` e `SHARD_INDEX=0..N-1` ogni partizione è deterministica per ID; distribuire la stessa release e configurazione coerente. Non lasciare più connessioni assegnate di quante il pool possa mantenere simultaneamente: i processi cTrader sono persistenti, quelli eccedenti non ricevono un turno automatico. Dimensionare i pool e controllare i lease.
 
-I worker Laravel possono essere replicati entro la capacità misurata del database. Il gateway attuale mantiene sessioni/wake in memoria su una sola istanza: servono routing coerente o fanout prima di replicarlo. Anche `reportexports` è un volume del singolo host. Questa release non dimostra HA o milioni di utenti attivi; la roadmap di outbox, fanout, fairness e riduzione della contesa per tenant rimane valida.
+I worker Laravel possono essere replicati entro la capacità misurata del database. Le sessioni gateway restano locali, mentre il fanout firmato consente il wake verso follower connessi ad altri nodi. Anche `reportexports` è un volume del singolo host. Questa release non dimostra HA o milioni di utenti attivi; restano outbox, fairness, storage export condiviso e riduzione della contesa per tenant secondo misure di carico.
 
 ## Backup cifrati e prova di ripristino
+
+### Gateway multipli
+
+Il fanout è facoltativo e disabilitato senza configurazione. Il file `infra/gateway-peers.compose.yaml` aggiunge origini TLS distinte per nodo, chiave HMAC privata e CIDR dei soli peer. Non puntare tutte le origini allo stesso bilanciatore: ogni destinazione deve raggiungere il nodo preciso. Condividere database e configurazione Laravel coerente; la claim sul database resta l'autorità degli ordini.
+
+Il file della chiave contiene 32–256 caratteri base64url, deve avere percorso assoluto, mode 0600 e proprietario UID 10001, leggibile dal gateway nel solo mount dedicato. Il valore non va nel browser, negli EA o nelle variabili di ambiente. Ogni nodo può avere fino a 16 peer; il receiver-only può configurare `[]` e la stessa chiave. Il reverse proxy ammette `/internal/peer-wake` solo dai CIDR privati configurati e il gateway verifica HMAC, timestamp e nonce con replay cache limitata. Non aprire questo percorso genericamente a Internet.
+
+I hint sono a singolo salto e non vengono ritrasmessi dal destinatario. Contengono solo scope/link, non bearer o istruzioni di trading. La coda è limitata a 128 e i timeout a 250 ms; se un hint viene perso, heartbeat e riconciliazione restano il recupero. Test SSE fra due gateway verificano il wake del follower remoto e la sua claim con il proprio bearer. Il registry delle sessioni non è distribuito e questi test non misurano capacità o SLA di latenza.
 
 `infra/backup/backup.sh` richiede client MySQL 8.4, Bash, GPG e passphrase-file privato. Il profilo Compose `backup` monta soltanto APP_KEY, passphrase e utente `duplikat_backup`, con SELECT/SHOW VIEW/TRIGGER/EVENT sul database e SHOW_ROUTINE globale, senza DML o global SELECT. TRIGGER ed EVENT consentono operazioni DDL: proteggere questa credenziale e limitarla al job di backup. Eseguire `docker compose --env-file .env.production --profile backup run --rm backup`. Il dump è single-transaction per InnoDB, comprende routine/trigger/eventi e viene pubblicato atomicamente dopo cifratura AES256 con controllo d'integrità GPG. Il manifest autenticato include UUID sorgente e hash di dump/schema/chiave. Fermare le migrazioni durante il backup; il controllo del fingerprint non sostituisce questa disciplina operativa.
 
@@ -78,7 +141,7 @@ Per il follower netting MT5 servono `TERMINAL_NETTING_ENABLED=true` sul server e
 
 Il percorso cTrader→MetaTrader può segnalare comandi queued dopo il commit senza attendere l'upload del follower. Configurare soltanto sui processi server Laravel `TERMINAL_GATEWAY_WAKE_URL` con URL esatto terminante in `/internal/wake` e `TERMINAL_GATEWAY_WAKE_TOKEN`; sul gateway Go impostare `DUPLIKAT_WAKE_TOKEN` allo stesso segreto. Sono ammessi 32–256 caratteri base64url per il token, senza credenziali negli URL, query o frammenti. Il trasporto richiede HTTPS, con HTTP consentito soltanto verso loopback; confinare il percorso alla rete server/reverse proxy appropriato. Non distribuire questo token al browser, all'EA o all'agent locale e non passarlo negli argomenti dei processi.
 
-`POST /internal/wake` trasporta scope e ID link, senza ordini, prezzi o token dei terminali. Segnala stream già autenticate; non crea sessioni, non conferisce ownership e non aggira la claim Laravel. La chiamata è dopo commit, con timeout breve e senza redirect; perdita del hint o configurazione assente non causano retry di trading. Heartbeat e riconciliazione periodica continuano a recuperare i comandi. Il registry del gateway è locale: instradare i terminali dello stesso utente e il hint sulla stessa istanza prima di usare più gateway.
+`POST /internal/wake` trasporta scope e ID link, senza ordini, prezzi o token dei terminali. Segnala stream già autenticate; non crea sessioni, non conferisce ownership e non aggira la claim Laravel. La chiamata è dopo commit, con timeout breve e senza redirect; perdita del hint o configurazione assente non causano retry di trading. Heartbeat e riconciliazione periodica continuano a recuperare i comandi. Il registry del gateway è locale: usare il fanout privato descritto sopra oppure instradare terminali e hint sulla stessa istanza.
 
 ## Reporting economico
 

@@ -3,6 +3,7 @@
 namespace App\Trading\CTrader;
 
 use App\Models\CTraderConnection;
+use App\Trading\TradingEnvironment;
 use Illuminate\Support\Facades\DB;
 use RuntimeException;
 
@@ -12,7 +13,7 @@ class ConnectionLease
     {
         return DB::transaction(function () use ($connectionId, $owner): bool {
             $connection = CTraderConnection::whereKey($connectionId)->lockForUpdate()->firstOrFail();
-            if ($connection->status === 'revoked' || ! $connection->access_token) {
+            if ($connection->status === 'revoked' || ! $connection->access_token || ! app(TradingEnvironment::class)->enabled($connection->environment ?? 'demo')) {
                 return false;
             }
             if ($connection->lease_owner && $connection->lease_owner !== $owner && $connection->lease_expires_at?->isFuture()) {
@@ -31,7 +32,8 @@ class ConnectionLease
     public function renew(int $connectionId, string $owner): void
     {
         $lease = CTraderConnection::whereKey($connectionId)->where('lease_owner', $owner)
-            ->where('lease_expires_at', '>', now())->where('status', '!=', 'revoked');
+            ->where('lease_expires_at', '>', now())->where('status', '!=', 'revoked')
+            ->whereIn('environment', app(TradingEnvironment::class)->enabled('live') ? ['demo', 'live'] : ['demo']);
         $count = (clone $lease)->update(['lease_expires_at' => now()->addSeconds($this->lifetime()), 'last_heartbeat_at' => now()]);
         if ($count !== 1 && ! (clone $lease)->where('lease_expires_at', '>', now())->lockForUpdate()->exists()) {
             throw new RuntimeException('ctrader_worker_lease_lost');

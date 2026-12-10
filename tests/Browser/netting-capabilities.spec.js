@@ -172,7 +172,8 @@ test('terminal installation exposes every required include without enabling the 
 
     await expect(page.getByRole('link', { name: 'Scarica DuplikatRisk.mqh', exact: true })).toHaveAttribute('href', '/api/v1/terminals/download/risk');
     await expect(page.getByRole('link', { name: 'Scarica DuplikatNetting.mqh', exact: true })).toHaveAttribute('href', '/api/v1/terminals/download/netting');
-    await expect(page.getByText('Inserisci DuplikatBridge.mqh, DuplikatRisk.mqh e DuplikatNetting.mqh', { exact: false })).toBeVisible();
+    await expect(page.getByRole('link', { name: 'Scarica DuplikatEvents.mqh', exact: true })).toHaveAttribute('href', '/api/v1/terminals/download/events');
+    await expect(page.getByText('Inserisci DuplikatBridge.mqh, DuplikatRisk.mqh, DuplikatNetting.mqh e DuplikatEvents.mqh', { exact: false })).toBeVisible();
     await expect(page.getByText('con EnableNettingFollower abilitato nell’EA', { exact: false })).toBeVisible();
     expect(state.writes).toEqual([]);
 });

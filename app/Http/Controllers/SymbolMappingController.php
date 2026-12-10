@@ -10,6 +10,7 @@ use App\Models\TradingAccount;
 use App\Trading\CTrader\CTraderSymbolMapping;
 use App\Trading\MasterSources;
 use App\Trading\Terminal\TerminalSymbolMapping;
+use App\Trading\TradingEnvironment;
 use Brick\Math\BigDecimal;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -25,16 +26,18 @@ class SymbolMappingController extends Controller
         }
         $master = TradingAccount::where('user_id', $request->user()->id)->findOrFail($data['master_account_id']);
         $follower = TradingAccount::where('user_id', $request->user()->id)->findOrFail($data['follower_account_id']);
-        $native = $master->mode === 'ctrader_demo' && $follower->mode === 'ctrader_demo';
-        if (! in_array($master->mode, ['terminal_demo', 'ctrader_demo'], true) || ! in_array($follower->mode, ['terminal_demo', 'ctrader_demo'], true)
+        $environments = app(TradingEnvironment::class);
+        $environment = $environments->forAccount($master);
+        $native = str_starts_with($master->mode, 'ctrader_') && $master->mode === $follower->mode;
+        if ($environment === null || ! $environments->accountAllowed($follower, $environment)
             || ($native && (! $master->ctrader_connection_id || $master->ctrader_connection_id !== $follower->ctrader_connection_id))) {
             return $this->response(false, [], false);
         }
         $catalogs = [];
         foreach ([$master, $follower] as $account) {
-            if ($account->mode === 'ctrader_demo') {
+            if (str_starts_with($account->mode, 'ctrader_')) {
                 if (! in_array($account->account_type, $account->id === $master->id ? ['HEDGED', 'NETTED'] : ['HEDGED'], true)
-                    || ! CTraderConnection::where('user_id', $request->user()->id)->whereKey($account->ctrader_connection_id)->where('status', '!=', 'revoked')->exists()) {
+                    || ! CTraderConnection::where('user_id', $request->user()->id)->whereKey($account->ctrader_connection_id)->where('environment', $environment)->where('status', '!=', 'revoked')->exists()) {
                     return $this->response(false, [], false);
                 }
                 $catalog = CTraderSymbol::where('trading_account_id', $account->id)->orderBy('name')->limit(1000)

@@ -11,6 +11,7 @@ use App\Trading\CTrader\ConnectionLease;
 use App\Trading\CTrader\DemoClientContract;
 use App\Trading\CTrader\DemoClientFactory;
 use App\Trading\CTrader\ProtocolException;
+use App\Trading\TradingEnvironment;
 use Illuminate\Contracts\Cache\LockTimeoutException;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
@@ -33,11 +34,14 @@ class CTraderOAuth
     public function authorizationUrl(Request $request): string
     {
         $this->requireConfiguration();
+        $environment = $request->input('environment', 'demo');
+        abort_unless(is_string($environment) && app(TradingEnvironment::class)->enabled($environment), 422, 'Ambiente cTrader disabilitato.');
         $state = Str::random(64);
         $request->session()->put('ctrader.oauth_state', $state);
         Cache::put('ctrader:oauth:'.hash('sha256', $state), [
             'user_id' => $request->user()->id,
             'session' => hash('sha256', $request->session()->getId()),
+            'environment' => $environment,
         ], now()->addMinutes(10));
 
         return 'https://id.ctrader.com/my/settings/openapi/grantingaccess/?'.http_build_query([
@@ -71,16 +75,24 @@ class CTraderOAuth
         $input = $request->validate(['code' => 'required|string|max:2048']);
         $token = $this->tokenRequest(['grant_type' => 'authorization_code', 'code' => $input['code'], 'redirect_uri' => config('ctrader.redirect_uri')]);
 
-        return DB::transaction(function () use ($request, $token): CTraderConnection {
+        $environment = $claim['environment'] ?? 'demo';
+        abort_unless(app(TradingEnvironment::class)->enabled($environment), 422, 'Ambiente cTrader disabilitato.');
+
+        return DB::transaction(function () use ($request, $token, $environment): CTraderConnection {
             User::whereKey($request->user()->id)->lockForUpdate()->firstOrFail();
-            $connection = CTraderConnection::firstOrNew(['user_id' => $request->user()->id]);
+            $connection = CTraderConnection::firstOrNew(['user_id' => $request->user()->id, 'environment' => $environment]);
             $connection->fill([
                 ...$token,
                 'status' => 'disconnected',
                 'last_error' => null,
                 'lease_owner' => null,
                 'lease_expires_at' => null,
+                'maintenance_state' => null, 'maintenance_id' => null, 'maintenance_error' => null,
             ])->save();
+            foreach (CTraderConnection::where('user_id', $connection->user_id)->whereKeyNot($connection->id)->where('status', '!=', 'revoked')->lockForUpdate()->get() as $other) {
+                $other->forceFill([...$token, 'lease_owner' => null, 'lease_expires_at' => null, 'status' => 'disconnected',
+                    'maintenance_state' => 'requested', 'maintenance_id' => (string) Str::uuid(), 'maintenance_requested_at' => now(), 'maintenance_error' => null])->save();
+            }
             AuditEntry::create(['user_id' => $connection->user_id, 'action' => 'ctrader.authorized', 'context' => ['connection_id' => $connection->id]]);
 
             return $connection;
@@ -99,7 +111,7 @@ class CTraderOAuth
         }
 
         try {
-            return Cache::lock('ctrader:refresh:'.$connection->id, 45)->block(5, function () use ($connection): string {
+            return Cache::lock('ctrader:refresh:'.$connection->user_id, 45)->block(5, function () use ($connection): string {
                 $connection->refresh();
                 if ($connection->status === 'revoked' || ! $connection->refresh_token) {
                     $this->invalid('Collegamento cTrader da autorizzare.');
@@ -111,11 +123,17 @@ class CTraderOAuth
                 $token = $this->tokenRequest(['grant_type' => 'refresh_token', 'refresh_token' => $previousToken]);
 
                 return DB::transaction(function () use ($connection, $previousToken, $token): string {
+                    User::whereKey($connection->user_id)->lockForUpdate()->firstOrFail();
                     $locked = CTraderConnection::whereKey($connection->id)->lockForUpdate()->firstOrFail();
                     if ($locked->status === 'revoked' || $locked->refresh_token !== $previousToken) {
                         $this->invalid('Autorizzazione cTrader modificata durante il rinnovo. Ricollega il conto.');
                     }
                     $locked->fill([...$token, 'last_error' => null])->save();
+                    foreach (CTraderConnection::where('user_id', $locked->user_id)->whereKeyNot($locked->id)->where('status', '!=', 'revoked')->lockForUpdate()->get() as $other) {
+                        if ($other->refresh_token === $previousToken) {
+                            $other->fill([...$token, 'last_error' => null])->save();
+                        }
+                    }
 
                     return $locked->access_token;
                 }, 3);
@@ -128,6 +146,7 @@ class CTraderOAuth
     /** @return array{imported: int, skipped: array<int, array{account_id: string, reason: string}>} */
     public function synchronize(CTraderConnection $connection): array
     {
+        abort_unless(app(TradingEnvironment::class)->enabled($connection->environment ?? 'demo'), 422, 'Ambiente cTrader disabilitato.');
         $leases = app(ConnectionLease::class);
         $leaseOwner = (string) Str::uuid();
         if (! $leases->acquire($connection->id, $leaseOwner)) {
@@ -138,7 +157,7 @@ class CTraderOAuth
         $skipped = [];
         try {
             $token = $this->accessToken($connection);
-            $client = $this->clients->make();
+            $client = ($connection->environment ?? 'demo') === 'demo' ? $this->clients->make() : $this->clients->makeEnvironment('live');
             $client->connect();
             $granted = $client->request(2149, ['accessToken' => $token], 2150);
             if (! $this->enumMatches($granted['permissionScope'] ?? null, 'SCOPE_TRADE', 1)) {
@@ -154,7 +173,7 @@ class CTraderOAuth
                 if (! preg_match('/^[1-9][0-9]{0,18}$/D', $accountId) || filter_var($accountId, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]) === false) {
                     continue;
                 }
-                if (! array_key_exists('isLive', $account) || $account['isLive'] !== false) {
+                if (! array_key_exists('isLive', $account) || $account['isLive'] !== (($connection->environment ?? 'demo') === 'live')) {
                     $skipped[] = ['account_id' => $accountId, 'reason' => 'live_or_unverified_environment'];
 
                     continue;
@@ -318,7 +337,9 @@ class CTraderOAuth
             if ($locked->status === 'revoked' || $locked->access_token !== $token || $locked->lease_owner !== $leaseOwner || ! $locked->lease_expires_at?->isFuture()) {
                 $this->invalid('Collegamento cTrader modificato durante la sincronizzazione. Riprovare.');
             }
-            $existing = TradingAccount::where('platform', 'ctrader')->where('mode', 'ctrader_demo')->where('broker_account_id', $accountId)->first();
+            $environment = $locked->environment ?? 'demo';
+            abort_unless(app(TradingEnvironment::class)->enabled($environment) && $environment === ($connection->environment ?? 'demo'), 422, 'Ambiente cTrader modificato.');
+            $existing = TradingAccount::where('platform', 'ctrader')->where('mode', 'ctrader_'.$environment)->where('broker_account_id', $accountId)->first();
             if ($existing && $existing->user_id !== $connection->user_id) {
                 $this->invalid('Un conto cTrader selezionato è già collegato a un altro workspace.');
             }
@@ -327,10 +348,10 @@ class CTraderOAuth
                 if (TradingAccount::where('user_id', $connection->user_id)->count() >= 100) {
                     $this->invalid('Limite MVP: 100 conti per utente.');
                 }
-                if (TradingAccount::where('user_id', $connection->user_id)->where('platform', 'ctrader')->where('broker', 'cTrader demo')->where('login', $accountId)->exists()) {
+                if (TradingAccount::where('user_id', $connection->user_id)->where('platform', 'ctrader')->where('broker', 'cTrader '.$environment)->where('login', $accountId)->exists()) {
                     $this->invalid('Identificativo conto già presente. Rinomina il conto paper prima di importare.');
                 }
-                $account->fill(['user_id' => $connection->user_id, 'name' => 'cTrader demo '.($trader['traderLogin'] ?? $accountId), 'platform' => 'ctrader', 'mode' => 'ctrader_demo', 'broker' => 'cTrader demo', 'login' => $accountId]);
+                $account->fill(['user_id' => $connection->user_id, 'name' => 'cTrader '.$environment.' '.($trader['traderLogin'] ?? $accountId), 'platform' => 'ctrader', 'mode' => 'ctrader_'.$environment, 'broker' => 'cTrader '.$environment, 'login' => $accountId]);
             }
             $account->fill(['ctrader_connection_id' => $connection->id, 'broker_account_id' => $accountId,
                 'account_type' => $this->enumMatches($trader['accountType'] ?? null, 'NETTED', 1) ? 'NETTED' : 'HEDGED', 'currency' => $currency])->save();

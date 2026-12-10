@@ -19,6 +19,7 @@ use App\Trading\PositionSlices;
 use App\Trading\SymbolExposureLimit;
 use App\Trading\Terminal\TerminalCoordinator;
 use App\Trading\Terminal\TerminalWake;
+use App\Trading\TradingEnvironment;
 use App\Trading\VolumeSizer;
 use Brick\Math\BigInteger;
 use Illuminate\Support\Facades\DB;
@@ -35,8 +36,12 @@ class DemoCopier
     /** Authoritative snapshots, not replayed old execution events, drive the copier. */
     public function cycle(CTraderConnection $connection, DemoClientContract $client, string $token, string $leaseOwner): void
     {
+        $environment = $connection->environment ?? 'demo';
+        if (! app(TradingEnvironment::class)->enabled($environment)) {
+            throw new RuntimeException('ctrader_environment_disabled');
+        }
         $accounts = TradingAccount::where('user_id', $connection->user_id)->where('ctrader_connection_id', $connection->id)
-            ->where('mode', 'ctrader_demo')->get()->keyBy('id');
+            ->where('mode', 'ctrader_'.$environment)->get()->keyBy('id');
         $snapshots = [];
         $orders = [];
         $sourceSnapshots = [];
@@ -79,7 +84,7 @@ class DemoCopier
         foreach ($rules as $rule) {
             $master = TradingAccount::where('user_id', $connection->user_id)->find($rule->master_account_id);
             $follower = $accounts[$rule->follower_account_id];
-            $sources = $master && $master->mode === 'terminal_demo' ? $this->masterSources->cTraderPositions($master) : ($sourceSnapshots[$master?->id] ?? null);
+            $sources = $master && str_starts_with($master->mode, 'terminal_') ? $this->masterSources->cTraderPositions($master) : ($sourceSnapshots[$master?->id] ?? null);
             if ($sources === null) {
                 continue;
             }
@@ -244,6 +249,9 @@ class DemoCopier
     {
         $queuedAtMs = now()->getTimestampMs();
         $this->leases->renew($connection->id, $leaseOwner);
+        if (($connection->fresh()?->environment ?? 'demo') !== ($connection->environment ?? 'demo')) {
+            throw new RuntimeException('ctrader_environment_changed');
+        }
         $command = DB::transaction(function () use ($connection, $rule, $follower, $copy, $kind, $payload, $positions, $leaseOwner, $queuedAtMs): ?CTraderCommand {
             $owner = User::whereKey($connection->user_id)->lockForUpdate()->firstOrFail();
             $currentConnection = CTraderConnection::whereKey($connection->id)->lockForUpdate()->firstOrFail();
@@ -257,8 +265,10 @@ class DemoCopier
             $currentFollower = $follower->fresh();
             $master = TradingAccount::findOrFail($rule->master_account_id);
             if ($currentFollower->account_type !== 'HEDGED' || $currentFollower->user_id !== $connection->user_id || $master->user_id !== $connection->user_id
-                || $currentFollower->mode !== 'ctrader_demo' || ! in_array($master->mode, ['terminal_demo', 'ctrader_demo'], true)
-                || $currentFollower->ctrader_connection_id !== $connection->id || ($master->mode === 'ctrader_demo' && $master->ctrader_connection_id !== $connection->id)) {
+                || ! app(TradingEnvironment::class)->accountAllowed($currentFollower, $currentConnection->environment ?? 'demo')
+                || ! app(TradingEnvironment::class)->accountAllowed($master, $currentConnection->environment ?? 'demo')
+                || $currentFollower->platform !== 'ctrader' || $currentFollower->ctrader_connection_id !== $connection->id
+                || ($master->platform === 'ctrader' && $master->ctrader_connection_id !== $connection->id)) {
                 throw new RuntimeException('ctrader_demo_scope_mismatch');
             }
             if ($kind === 'open') {

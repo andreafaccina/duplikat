@@ -1,5 +1,11 @@
 # Schema database
 
+Il journal master aggiunge `terminal_event_streams` (utente/conto/link, UUID stream, ambiente fissato, ultimo progressivo e capture_complete) e `terminal_master_events` (sequenza, hash del contenuto e osservazione normalizzata). Vincoli unique su stream/link e stream/sequence rendono idempotenti batch e replay; sequenze mancanti o contenuti diversi vengono rifiutati. Non sono una seconda sorgente di ordini.
+
+`ctrader_connections` distingue demo/live con unique(user_id,environment) e registra stato/richiesta/esito della manutenzione. `ctrader_financial_cursors` ha identità separata, conto univoco, connessione, finestra, fase, contesto e prossima rilettura. Il completamento asincrono controlla l'identità del cursore: una richiesta sostituita non può avanzare il nuovo import.
+
+`billing_plan_changes` conserva preventivo, snapshot precedente/nuovo, versione abbonamento, consenso, idempotency key e stato del cambio. `billing_refunds` conserva fattura, amministratore, importo/valuta/motivo, identità provider, prova verificabile e stato; unique(administrator_id,request_key) e unique(provider,provider_refund_id) proteggono il replay. Le prenotazioni pending/unknown consumano il residuo rimborsabile. `billing_receipts` ha una riga per fattura pagata, riferimento/importo e stato di consegna; non modifica gli importi originari dopo un rimborso. La migrazione inversa non cancella ledger popolati.
+
 Il reporting economico usa quattro tabelle separate dal percorso degli ordini:
 
 - `financial_deals`: proprietario, conto, fonte, external_id broker, istante epoch-ms, identità posizione/ordine, strumento, lato/volume/prezzo, valuta, lordo/commissioni/swap/spese/cashflow, basis, completezza costi, hash e conflitto. Unique(conto,source,external_id) impedisce doppie contabilizzazioni; gli indici proprietario/data/ID, conto/data/ID e proprietario/valuta/data/ID supportano report e keyset. Il riferimento facoltativo alla regola deriva solo dall'identità follower persistita dal copier, mai da un ID inviato dal terminale.

@@ -11,6 +11,7 @@ FROM golang:1.26-alpine@sha256:7092ef53ed1c692a612acc4547cd4f7779deff8936f5e12bd
 WORKDIR /build
 COPY resources/terminal/relay ./
 RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /gateway ./cmd/gateway
+RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /operations ./cmd/operations
 
 FROM php:8.4-fpm-alpine@sha256:ac0640d15ef5955c61ad141e84707fc1a806770a42547407f56e6257eebe817e AS app
 RUN apk add --no-cache icu-libs libzip oniguruma \
@@ -63,3 +64,10 @@ COPY --from=relay-build /gateway /usr/local/bin/duplikat-gateway
 USER gateway
 ENTRYPOINT ["duplikat-gateway"]
 EXPOSE 8090
+
+FROM alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf AS operations
+RUN apk add --no-cache ca-certificates \
+    && addgroup -g 10001 operations && adduser -D -H -u 10001 -G operations operations
+COPY --from=relay-build /operations /usr/local/bin/duplikat-operations
+USER operations
+ENTRYPOINT ["duplikat-operations"]

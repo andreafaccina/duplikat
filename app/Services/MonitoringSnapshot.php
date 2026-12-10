@@ -7,6 +7,7 @@ use App\Models\CTraderConnection;
 use App\Models\TerminalLink;
 use App\Services\Billing\QuotaAlerts;
 use App\Services\Billing\RenewalAlerts;
+use App\Trading\TradingEnvironment;
 use Carbon\CarbonImmutable;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Facades\DB;
@@ -109,7 +110,7 @@ class MonitoringSnapshot
     {
         $connections = [];
         $links = TerminalLink::where('user_id', $userId)->with([
-            'account' => fn ($query) => $query->where('user_id', $userId)->select('id', 'name', 'account_type'),
+            'account' => fn ($query) => $query->where('user_id', $userId)->select('id', 'name', 'account_type', 'mode'),
             'snapshot:id,terminal_link_id,account_state,continuity_ok',
         ])->orderBy('id')->limit(100)->get(['id', 'trading_account_id', 'platform', 'status', 'last_seen_at', 'lease_expires_at']);
         $masters = CopyRule::where('user_id', $userId)->whereIn('master_account_id', $links->pluck('trading_account_id'))->pluck('master_account_id')->all();
@@ -117,6 +118,9 @@ class MonitoringSnapshot
         foreach ($links as $link) {
             $status = $this->connectionStatus($link->status, $link->last_seen_at, $link->lease_expires_at, $now);
             $codes = $this->connectionIssues($status);
+            if ($status !== 'revoked' && $link->account?->mode === 'terminal_live' && ! app(TradingEnvironment::class)->enabled('live')) {
+                $codes[] = 'trading_live_disabled';
+            }
             if ($status !== 'revoked') {
                 if ($link->snapshot?->continuity_ok === false) {
                     $codes[] = 'terminal_continuity_lost';
@@ -141,16 +145,19 @@ class MonitoringSnapshot
                 'issues' => $codes,
             ];
         }
-        $connection = CTraderConnection::where('user_id', $userId)->first(['id', 'status', 'last_heartbeat_at', 'lease_expires_at']);
-        if ($connection) {
+        foreach (CTraderConnection::where('user_id', $userId)->orderBy('id')->limit(100)->get(['id', 'status', 'environment', 'last_heartbeat_at', 'lease_expires_at']) as $connection) {
             $status = $this->connectionStatus($connection->status, $connection->last_heartbeat_at, $connection->lease_expires_at, $now);
+            $codes = $this->connectionIssues($status);
+            if ($status !== 'revoked' && $connection->environment === 'live' && ! app(TradingEnvironment::class)->enabled('live')) {
+                $codes[] = 'trading_live_disabled';
+            }
             $connections[] = [
                 'key' => 'ctrader:'.$connection->id,
                 'kind' => 'ctrader',
-                'name' => 'Connessione cTrader demo',
+                'name' => 'Connessione cTrader '.($connection->environment === 'live' ? 'live' : 'demo'),
                 'status' => $status,
                 'last_seen_at' => $connection->last_heartbeat_at?->toIso8601String(),
-                'issues' => $this->connectionIssues($status),
+                'issues' => $codes,
             ];
         }
 

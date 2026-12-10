@@ -27,6 +27,11 @@ class EconomicRisk
     {
         $policy = $rule->risk_policy;
         $limits = $follower->risk_limits;
+        $environments = app(TradingEnvironment::class);
+        if (($master->mode !== 'paper' || $follower->mode !== 'paper')
+            && (($environment = $environments->forAccount($master)) === null || ! $environments->accountAllowed($follower, $environment))) {
+            return $this->rejected('risk_configuration_invalid');
+        }
         if (($rule->getAttributes()['risk_policy'] ?? null) !== null && $policy === null
             || ($follower->getAttributes()['risk_limits'] ?? null) !== null && $limits === null
             || ! $this->settings->validPolicy($policy) || ! $this->settings->validLimits($limits)
@@ -118,7 +123,8 @@ class EconomicRisk
     private function lossPerLot(?array $instrument, TradingAccount $follower, ?string $side, ?string $stopLoss): BigRational|string
     {
         if ($instrument === null || ($instrument['source'] ?? null) !== 'terminal_broker'
-            || ! in_array($follower->platform, ['mt4', 'mt5'], true) || $follower->mode !== 'terminal_demo'
+            || ! in_array($follower->platform, ['mt4', 'mt5'], true) || ! in_array($follower->mode, ['terminal_demo', 'terminal_live'], true)
+            || ! app(TradingEnvironment::class)->accountAllowed($follower)
             || ! $this->snapshots->fresh($instrument['observed_at'] ?? null)
             || ($instrument['currency'] ?? null) !== $follower->currency || ($instrument['linear'] ?? null) !== true) {
             return 'risk_symbol_economics_unavailable';

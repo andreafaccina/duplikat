@@ -4,6 +4,7 @@ namespace App\Services;
 
 use App\Models\TerminalLink;
 use App\Models\User;
+use App\Trading\TradingEnvironment;
 use Carbon\CarbonImmutable;
 use DateTimeZone;
 use Illuminate\Support\Facades\Cache;
@@ -175,7 +176,9 @@ class TerminalFinancialHistory
                     abort_unless((string) $link->$field === $data['account'][$field], 403, 'Identità terminale differente.');
                 }
                 $account = $link->account;
-                abort_unless($account !== null && $account->user_id === $link->user_id && $account->mode === 'terminal_demo'
+                $environment = $data['account']['demo'] ? 'demo' : 'live';
+                abort_unless($account !== null && $account->user_id === $link->user_id
+                    && in_array($account->mode, ['terminal_demo', 'terminal_live'], true) && app(TradingEnvironment::class)->accountAllowed($account, $environment)
                     && $account->platform === $link->platform && $account->currency === $data['account']['currency'], 403, 'Conto demo non verificato o valuta differente.');
                 abort_unless(abs(now()->getTimestampMs() - $data['observed_at']) <= 60000, 422, 'Clock reporter non aggiornato.');
 

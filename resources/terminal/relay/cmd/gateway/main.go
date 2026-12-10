@@ -23,10 +23,15 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	peerOrigins, peerSecret, err := peerConfigurationFromEnvironment()
+	if err != nil {
+		log.Fatal(err)
+	}
 
 	relay, err := gateway.New(gateway.Config{
 		LaravelURL: *laravel, AllowLocalHTTP: *allowLocalHTTP, MaxSessions: *maxSessions,
-		WakeToken: wakeToken,
+		WakeToken:   wakeToken,
+		PeerOrigins: peerOrigins, PeerSecret: peerSecret,
 	})
 	if err != nil {
 		log.Fatal(err)

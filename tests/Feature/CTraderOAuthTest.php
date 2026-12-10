@@ -19,6 +19,35 @@ use Tests\TestCase;
 
 class CTraderOAuthTest extends TestCase
 {
+    public function test_live_oauth_callback_returns_to_the_live_configuration_tab(): void
+    {
+        $owner = User::factory()->create();
+        $connection = CTraderConnection::factory()->create(['user_id' => $owner->id, 'environment' => 'live']);
+        $this->mock(CTraderOAuth::class, function (MockInterface $mock) use ($connection): void {
+            $mock->shouldReceive('complete')->once()->andReturn($connection);
+        });
+        $this->actingAs($owner)->get('/api/v1/ctrader/callback')->assertRedirect('/?ctrader=authorized&ctrader_environment=live');
+    }
+
+    public function test_live_history_status_and_revocation_remain_available_when_new_live_execution_is_disabled(): void
+    {
+        config(['trading.live_enabled' => false]);
+        $owner = User::factory()->create();
+        $connection = CTraderConnection::factory()->create(['user_id' => $owner->id, 'environment' => 'live']);
+        $account = TradingAccount::create(['user_id' => $owner->id, 'platform' => 'ctrader', 'mode' => 'ctrader_live', 'ctrader_connection_id' => $connection->id,
+            'name' => 'Live history', 'broker' => 'cTrader live', 'login' => '100', 'broker_account_id' => '100']);
+        $other = CTraderConnection::factory()->create(['environment' => 'live']);
+
+        $this->actingAs($owner)->getJson('/api/v1/ctrader/status?environment=live')->assertOk()
+            ->assertJsonPath('live_enabled', false)->assertJsonPath('connection.id', $connection->id)
+            ->assertJsonPath('accounts.0.id', $account->id)->assertJsonCount(1, 'accounts')
+            ->assertJsonMissingPath('connection.access_token');
+        $this->postJson('/api/v1/ctrader/sync', ['environment' => 'live'])->assertUnprocessable();
+        $this->deleteJson('/api/v1/ctrader/connection', ['environment' => 'live'])->assertNoContent();
+        $this->assertSame('revoked', $connection->fresh()->status);
+        $this->assertNotSame('revoked', $other->fresh()->status);
+    }
+
     use RefreshDatabase;
 
     protected function setUp(): void
@@ -137,7 +166,7 @@ class CTraderOAuthTest extends TestCase
         $this->actingAs(User::findOrFail($connection->user_id));
         $this->mock(DemoClientFactory::class)->shouldNotReceive('make');
 
-        $this->postJson('/api/v1/ctrader/sync')->assertUnprocessable()->assertJsonValidationErrors('ctrader');
+        $this->postJson('/api/v1/ctrader/sync')->assertAccepted()->assertJsonPath('state', 'requested');
 
         $this->assertSame('18f7f100-5484-47f3-97ad-1de2123e48bb', $connection->fresh()->lease_owner);
         $this->assertDatabaseCount('trading_accounts', 0);

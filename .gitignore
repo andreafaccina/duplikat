@@ -17,6 +17,7 @@
 /public/build
 /public/fonts-manifest.dev.json
 /public/hot
+/public/downloads/agent/
 /public/storage
 /storage/*.key
 /storage/pail

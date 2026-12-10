@@ -5,9 +5,12 @@ namespace App\Http\Controllers;
 use App\Models\BillingCheckout;
 use App\Models\BillingInvoice;
 use App\Models\BillingPlan;
+use App\Models\BillingPlanChange;
+use App\Models\BillingReceipt;
 use App\Models\BillingSubscription;
 use App\Services\Billing\Entitlements;
 use App\Services\Billing\PaymentManager;
+use App\Services\Billing\PlanChanges;
 use App\Services\Billing\ProviderRegistry;
 use App\Services\Billing\RenewalAlerts;
 use Illuminate\Http\JsonResponse;
@@ -41,6 +44,8 @@ class BillingController extends Controller
             'providers' => $providers, 'plans' => $plans,
             'entitlement' => $entitlements->summary($userId),
             'renewal' => $renewalAlerts->forUser($userId)['renewal'],
+            'plan_changes' => BillingPlanChange::where('user_id', $userId)->where('status', '!=', 'quoted')->latest('id')->limit(10)->get()->map(fn (BillingPlanChange $change): array => app(PlanChanges::class)->describe($change)),
+            'receipts' => BillingReceipt::where('user_id', $userId)->latest('id')->limit(50)->get(['id', 'billing_invoice_id', 'provider', 'provider_reference', 'amount_cents', 'currency', 'paid_at', 'delivery_status']),
             'subscription' => $subscription?->only(['provider', 'provider_status', 'status', 'paid_until', 'current_period_end', 'cancel_at_period_end', 'plan_snapshot']),
             'invoices' => BillingInvoice::where('user_id', $userId)->latest('id')->limit(50)->get(['id', 'provider', 'amount_paid', 'currency', 'status', 'paid_at', 'hosted_invoice_url', 'created_at']),
             'pending_checkout' => $pending ? ['provider' => $pending->provider, 'plan_id' => $pending->billing_plan_id, 'idempotency_key' => $pending->request_key, 'status' => $pending->status, 'expires_at' => $pending->expires_at, 'url' => $pending->url,

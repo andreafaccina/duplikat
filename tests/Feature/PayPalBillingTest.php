@@ -358,4 +358,22 @@ class PayPalBillingTest extends TestCase
         $this->assertSame('incomplete', BillingSubscription::sole()->status);
         $this->assertSame('CANCELLED', BillingSubscription::sole()->provider_status);
     }
+
+    public function test_refund_evidence_preserves_the_original_payment_and_immutable_receipt(): void
+    {
+        [, $plan] = $this->fixture();
+        $this->checkout($plan);
+        $this->paid();
+        $this->webhook($this->event())->assertNoContent();
+        $invoice = BillingInvoice::sole();
+        $paidAt = $invoice->paid_at;
+        foreach (['PARTIALLY_REFUNDED', 'REFUNDED'] as $index => $status) {
+            $this->transactions[0]['status'] = $status;
+            $this->webhook($this->event('BILLING.SUBSCRIPTION.UPDATED', 'WH-REFUND'.$index))->assertNoContent();
+            $this->assertSame(1999, $invoice->fresh()->amount_paid);
+            $this->assertSame($status === 'PARTIALLY_REFUNDED' ? 'paid' : 'refunded', $invoice->fresh()->status);
+            $this->assertTrue($invoice->fresh()->paid_at->equalTo($paidAt));
+            $this->assertDatabaseHas('billing_receipts', ['billing_invoice_id' => $invoice->id, 'amount_cents' => 1999]);
+        }
+    }
 }

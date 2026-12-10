@@ -29,7 +29,7 @@ class AxerveClient
     public function request(string $method, string $path, #[\SensitiveParameter] array $data = [], #[\SensitiveParameter] ?string $paymentToken = null): array
     {
         abort_unless($this->configured(), 503, 'Banca Sella / Axerve non configurata per i pagamenti ricorrenti.');
-        abort_unless(in_array($path, ['/payment/create', '/payment/submit'], true) || preg_match('#^/payment/detail/[0-9]{1,40}$#D', $path), 422, 'Operazione Axerve non valida.');
+        abort_unless(in_array($path, ['/payment/create', '/payment/submit', '/payment/refund'], true) || preg_match('#^/payment/detail/[0-9]{1,40}$#D', $path), 422, 'Operazione Axerve non valida.');
         $host = config('axerve.mode') === 'sandbox' ? 'https://sandbox.gestpay.net' : 'https://ecomms2s.sella.it';
         $client = Http::baseUrl($host.'/api/v1')->acceptJson()->asJson()->connectTimeout(3)->timeout(10)->withoutRedirecting();
         if ($paymentToken === null) {

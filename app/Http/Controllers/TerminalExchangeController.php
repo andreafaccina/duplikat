@@ -10,9 +10,11 @@ use App\Models\User;
 use App\Services\Billing\Entitlements;
 use App\Trading\EconomicSnapshot;
 use App\Trading\PositionSlices;
+use App\Trading\Terminal\MasterEventJournal;
 use App\Trading\Terminal\NettingCoordinator;
 use App\Trading\Terminal\TerminalCoordinator;
 use App\Trading\Terminal\TerminalDelivery;
+use App\Trading\TradingEnvironment;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\DB;
 use Symfony\Component\HttpFoundation\Response;
@@ -65,6 +67,10 @@ class TerminalExchangeController extends Controller
             foreach (['platform', 'login', 'server'] as $field) {
                 abort_unless((string) $link->$field === (string) $data['account'][$field], 403, 'Identità del terminale non corrispondente.');
             }
+            $environment = $data['account']['demo'] ? 'demo' : 'live';
+            abort_unless(app(TradingEnvironment::class)->enabled($environment) && ($environment === 'demo' || ($data['account']['live_opt_in'] ?? false) === true), 403, 'Ambiente live non autorizzato.');
+            $mode = $link->account->mode;
+            abort_unless($mode === 'terminal_pending' || $mode === 'terminal_'.$environment, 409, 'Ambiente del collegamento cambiato: ricollegare il terminale.');
             abort_if(abs(now()->getTimestampMs() - $data['observed_at']) > 30000, 422, 'Clock o snapshot terminale non aggiornato.');
             if ($link->session_id && $link->session_id !== $data['session_id']) {
                 abort_if($link->lease_expires_at?->isFuture(), 409, 'Un altro EA gestisce già questo collegamento.');
@@ -85,8 +91,9 @@ class TerminalExchangeController extends Controller
             ]);
             $link->update(['session_id' => $data['session_id'], 'lease_expires_at' => now()->addSeconds(15),
                 'last_seen_at' => now(), 'status' => $data['account']['connected'] ? 'online' : 'offline']);
-            $link->account->update(['mode' => 'terminal_demo', 'currency' => $data['account']['currency'],
+            $link->account->update(['mode' => 'terminal_'.$environment, 'currency' => $data['account']['currency'],
                 'account_type' => $data['account']['hedged'] ? 'HEDGED' : 'NETTED']);
+            $eventAcknowledgement = isset($data['event_journal']) ? app(MasterEventJournal::class)->ingest($link, $data['event_journal']) : null;
             $link->account->forceFill(['economic_snapshot' => app(EconomicSnapshot::class)->terminal($link->account,
                 $data['account'], CarbonImmutable::createFromTimestampMs($data['observed_at']))])->save();
             $ack = '';
@@ -116,6 +123,9 @@ class TerminalExchangeController extends Controller
             $coordinator->reconcile($link->user_id);
             $line = $delivery->claim($link) ?? 'NONE';
             $text = 'OK|'.$data['sequence'].'|'.$ack."\n".$line;
+            if ($eventAcknowledgement !== null) {
+                $text .= "\nDUPLIKATSEQUENCE|".$data['event_journal']['stream_id'].'|'.$eventAcknowledgement;
+            }
             $link->update(['last_sequence' => $data['sequence'], 'last_request_hash' => $hash, 'last_response' => $text]);
 
             return $text;

@@ -3,6 +3,7 @@
 use App\Services\SecretFiles;
 
 return [
+    'financial_auto_enabled' => (bool) env('CTRADER_FINANCIAL_AUTO_ENABLED', true),
     'client_id' => env('CTRADER_CLIENT_ID', ''),
     'client_secret' => SecretFiles::value(env('CTRADER_CLIENT_SECRET', ''), env('CTRADER_CLIENT_SECRET_FILE'), 'CTRADER_CLIENT_SECRET', allowEmpty: true),
     'redirect_uri' => env('CTRADER_REDIRECT_URI', ''),

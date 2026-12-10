@@ -5,6 +5,7 @@ namespace App\Http\Requests;
 use App\Models\TerminalLink;
 use Illuminate\Contracts\Validation\ValidationRule;
 use Illuminate\Foundation\Http\FormRequest;
+use Illuminate\Validation\Validator;
 
 class TerminalExchangeRequest extends FormRequest
 {
@@ -27,11 +28,12 @@ class TerminalExchangeRequest extends FormRequest
             'session_id' => ['required', 'string', 'regex:/^[A-Za-z0-9_-]{12,100}$/D'],
             'sequence' => 'required|integer|min:1|max:9007199254740991',
             'observed_at' => 'required|integer|min:1',
-            'account' => 'required|array:platform,login,server,demo,hedged,connected,trade_allowed,currency,economics',
+            'account' => 'required|array:platform,login,server,demo,live_opt_in,hedged,connected,trade_allowed,currency,economics',
             'account.platform' => 'required|in:mt4,mt5',
             'account.login' => ['required', 'string', 'regex:/^[1-9][0-9]{0,19}$/D'],
             'account.server' => 'required|string|max:80',
-            'account.demo' => 'required|boolean|accepted',
+            'account.demo' => 'required|boolean',
+            'account.live_opt_in' => 'sometimes|boolean',
             'account.hedged' => 'required|boolean',
             'account.connected' => 'required|boolean',
             'account.trade_allowed' => 'required|boolean',
@@ -43,6 +45,22 @@ class TerminalExchangeRequest extends FormRequest
             'account.economics.free_margin' => ['required_with:account.economics', 'string', 'regex:/^-?[0-9]{1,14}(\.[0-9]{1,8})?$/D'],
             'account.economics.unrealized_pnl' => ['required_with:account.economics', 'string', 'regex:/^-?[0-9]{1,14}(\.[0-9]{1,8})?$/D'],
             'continuity_ok' => 'required|boolean',
+            'event_journal' => ['sometimes', 'array:stream_id,capture_complete,events'],
+            'event_journal.stream_id' => ['required_with:event_journal', 'uuid'],
+            'event_journal.capture_complete' => ['required_with:event_journal', 'boolean'],
+            'event_journal.events' => ['present_with:event_journal', 'array', 'list', 'max:32'],
+            'event_journal.events.*' => ['required', 'array:sequence,event_id,kind,position_ref,ticket,symbol,side,volume_micros,occurred_at,stop_loss,take_profit'],
+            'event_journal.events.*.sequence' => ['required', 'integer', 'min:1', 'max:9007199254740991'],
+            'event_journal.events.*.event_id' => ['required', 'string', 'regex:/^[a-f0-9]{64}$/D'],
+            'event_journal.events.*.kind' => ['required', 'in:open,close,amend,deal'],
+            'event_journal.events.*.position_ref' => ['required', 'string', 'regex:/^[A-Za-z0-9_.:#-]{1,100}$/D'],
+            'event_journal.events.*.ticket' => ['required', 'string', 'regex:/^[1-9][0-9]{0,19}$/D'],
+            'event_journal.events.*.symbol' => ['required', 'string', 'regex:/^[A-Za-z0-9_.#-]{1,40}$/D'],
+            'event_journal.events.*.side' => ['required', 'in:buy,sell'],
+            'event_journal.events.*.volume_micros' => ['required', 'integer', 'min:0', 'max:1000000000000'],
+            'event_journal.events.*.occurred_at' => ['required', 'integer', 'min:1', 'max:4102444799999'],
+            'event_journal.events.*.stop_loss' => ['required', 'string', 'regex:/^[0-9]{1,14}(\.[0-9]{1,10})?$/D'],
+            'event_journal.events.*.take_profit' => ['required', 'string', 'regex:/^[0-9]{1,14}(\.[0-9]{1,10})?$/D'],
             'netting_proof' => 'sometimes|nullable|array:version,complete,from_ms,to_ms,pending_symbols,deals',
             'netting_proof.version' => 'required_with:netting_proof|integer|in:1',
             'netting_proof.complete' => 'required_with:netting_proof|boolean',
@@ -101,5 +119,34 @@ class TerminalExchangeRequest extends FormRequest
             'receipts.*.volume_micros' => 'nullable|integer|min:0|max:1000000000000',
             'receipts.*.error_code' => ['nullable', 'string', 'regex:/^[A-Za-z0-9_-]{1,80}$/D'],
         ];
+    }
+
+    public function after(): array
+    {
+        return [function (Validator $validator): void {
+            if (! is_bool($this->input('account.demo')) || $this->has('account.live_opt_in') && ! is_bool($this->input('account.live_opt_in'))) {
+                $validator->errors()->add('account.demo', 'Ambiente e consenso richiedono booleani JSON.');
+            }
+            if ($this->input('account.demo') === false && $this->input('account.live_opt_in') !== true) {
+                $validator->errors()->add('account.live_opt_in', 'Il terminale live richiede consenso esplicito.');
+            }
+            if ($this->has('event_journal')) {
+                if (! is_bool($this->input('event_journal.capture_complete'))) {
+                    $validator->errors()->add('event_journal.capture_complete', 'È richiesto un booleano JSON.');
+                }
+                $events = $this->input('event_journal.events', []);
+                foreach (is_array($events) ? $events : [] as $index => $event) {
+                    foreach (['sequence', 'volume_micros', 'occurred_at'] as $field) {
+                        if (! is_array($event) || ! is_int($event[$field] ?? null)) {
+                            $validator->errors()->add("event_journal.events.$index.$field", 'È richiesto un intero JSON.');
+                        }
+                    }
+                    if (is_array($event) && is_int($event['volume_micros'] ?? null)
+                        && (($event['kind'] ?? null) === 'close' ? $event['volume_micros'] !== 0 : $event['volume_micros'] < 1)) {
+                        $validator->errors()->add("event_journal.events.$index.volume_micros", 'Volume incoerente con il tipo di evento.');
+                    }
+                }
+            }
+        }];
     }
 }

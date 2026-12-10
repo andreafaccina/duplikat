@@ -101,7 +101,7 @@ test('a follower-engine path can direct the user to a different master connector
     });
     await openGuide(page);
     await page.getByRole('combobox', { name: 'Percorso della guida', exact: true }).selectOption('terminals');
-    await expect(page.getByText('Il percorso demo segue il motore del follower.', { exact: false })).toBeVisible();
+    await expect(page.getByText('Il percorso segue il motore del follower e tiene demo e live separati.', { exact: false })).toBeVisible();
 
     await page.getByRole('button', { name: 'Apri cTrader demo', exact: true }).click();
 

@@ -230,14 +230,15 @@ class PayPalWebhook
         $id = $this->transactionId($payment['id']);
         $existing = BillingInvoice::where('provider', 'paypal')->where('provider_invoice_id', $id)->first();
         abort_if($existing && ($existing->user_id !== $subscription->user_id || $existing->billing_subscription_id !== $subscription->id), 422, 'Pagamento PayPal appartenente a un altro cliente.');
-        BillingInvoice::updateOrCreate(['provider' => 'paypal', 'provider_invoice_id' => $id], [
+        $record = BillingInvoice::updateOrCreate(['provider' => 'paypal', 'provider_invoice_id' => $id], [
             'user_id' => $subscription->user_id, 'billing_subscription_id' => $subscription->id,
-            'amount_paid' => $payment['status'] === 'COMPLETED' ? $this->paypal->minorUnits($payment['amount_with_breakdown']['gross_amount']['value']) : 0,
+            'amount_paid' => $payment['status'] === 'COMPLETED' ? $this->paypal->minorUnits($payment['amount_with_breakdown']['gross_amount']['value']) : ($existing?->amount_paid ?? 0),
             'currency' => $subscription->plan_snapshot['currency'], 'status' => match ($payment['status']) {
-                'COMPLETED' => 'paid', 'PENDING' => 'open', 'REFUNDED', 'PARTIALLY_REFUNDED' => 'refunded', default => 'failed'
+                'COMPLETED', 'PARTIALLY_REFUNDED' => 'paid', 'PENDING' => 'open', 'REFUNDED' => 'refunded', default => 'failed'
             },
-            'paid_at' => $payment['status'] === 'COMPLETED' ? $this->date($payment['time']) : null, 'hosted_invoice_url' => null,
+            'paid_at' => $payment['status'] === 'COMPLETED' ? $this->date($payment['time']) : $existing?->paid_at, 'hosted_invoice_url' => null,
         ]);
+        app(PaymentReceipts::class)->record($record);
     }
 
     private function transactionId(mixed $value): string

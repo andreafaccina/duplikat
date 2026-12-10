@@ -17,6 +17,8 @@ jobs:
           cache: false
       - run: go test ./...
       - run: go vet ./...
+      - run: powershell -NoProfile -File ../../../tests/Infrastructure/windows-agent.test.ps1
+        if: runner.os == 'Windows'
       - run: go test -race ./...
         if: runner.os == 'Linux'
   test:
@@ -45,9 +47,11 @@ jobs:
           node-version: '24'
           cache: npm
       - run: composer install --no-interaction --prefer-dist
+      - run: composer audit --locked --no-interaction
       - run: cp .env.example .env
       - run: php artisan key:generate
       - run: npm ci && npm run build
+      - run: npm audit --omit=dev --audit-level=moderate
       - run: php artisan test
         env:
           DB_CONNECTION: ${{ matrix.database }}

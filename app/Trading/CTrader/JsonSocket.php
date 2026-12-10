@@ -2,6 +2,7 @@
 
 namespace App\Trading\CTrader;
 
+use App\Trading\TradingEnvironment;
 use JsonException;
 use Phrity\Net\Context;
 use Throwable;
@@ -19,11 +20,14 @@ class JsonSocket
 
     private Client $client;
 
-    public function __construct()
+    public function __construct(string $environment = 'demo')
     {
+        if (! app(TradingEnvironment::class)->enabled($environment)) {
+            throw new ProtocolException('ENVIRONMENT_DISABLED');
+        }
         $context = new Context;
         $context->setOptions(['ssl' => ['verify_peer' => true, 'verify_peer_name' => true, 'allow_self_signed' => false]]);
-        $this->client = new Client(self::ENDPOINT, new Configuration(
+        $this->client = new Client($environment === 'live' ? 'wss://live.ctraderapi.com:5036' : self::ENDPOINT, new Configuration(
             context: $context,
             timeout: 10,
             maxReceivedFrameSize: 8 * 1024 * 1024,

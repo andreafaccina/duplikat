@@ -18,6 +18,7 @@ class PaymentManager
         abort_unless($setting['configured'], 503, 'Provider pagamenti da configurare sul server.');
         DB::transaction(function () use ($userId, $planId, $requestKey, $provider): void {
             User::whereKey($userId)->lockForUpdate()->firstOrFail();
+            app(PlanChanges::class)->assertCheckout($userId, $planId, $provider);
             $existing = BillingCheckout::where('user_id', $userId)->where('request_key', $requestKey)->first();
             abort_if($existing && ($existing->provider !== $provider || $existing->billing_plan_id !== $planId), 409, 'Richiesta già utilizzata per un piano o provider differente.');
             $foreignPending = BillingCheckout::where('user_id', $userId)->where('provider', '!=', $provider)->whereIn('status', ['creating', 'open'])->exists();

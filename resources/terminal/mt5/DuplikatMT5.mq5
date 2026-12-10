@@ -9,6 +9,7 @@
 input string DuplikatUrl = "https://your-duplikat.example";
 input string AgentToken = "";
 input bool AllowLocalHttp = false;
+input bool AllowLiveTrading = false;
 input bool UseLocalRelay = false;
 input string LocalRelayUrl = "http://127.0.0.1:8091";
 input string DuplikatSymbols = "EURUSD,GBPUSD";
@@ -17,6 +18,7 @@ input int MaxQuoteAgeSeconds = 20;
 input bool EnableNettingFollower = false;
 
 long CapturedLogin = 0;
+long CapturedTradeMode=ACCOUNT_TRADE_MODE_DEMO;
 string CapturedServer = "";
 
 #include "../common/DuplikatNetting.mqh"
@@ -41,7 +43,8 @@ bool TerminalIdentityValid()
    return CapturedLogin > 0
       && AccountInfoInteger(ACCOUNT_LOGIN) == CapturedLogin
       && AccountInfoString(ACCOUNT_SERVER) == CapturedServer
-      && AccountInfoInteger(ACCOUNT_TRADE_MODE) == ACCOUNT_TRADE_MODE_DEMO
+      && AccountInfoInteger(ACCOUNT_TRADE_MODE) == CapturedTradeMode
+      && (CapturedTradeMode==ACCOUNT_TRADE_MODE_DEMO || (AllowLiveTrading && CapturedTradeMode==ACCOUNT_TRADE_MODE_REAL))
       && (AccountInfoInteger(ACCOUNT_MARGIN_MODE) == ACCOUNT_MARGIN_MODE_RETAIL_HEDGING
          || AccountInfoInteger(ACCOUNT_MARGIN_MODE) == ACCOUNT_MARGIN_MODE_RETAIL_NETTING);
 }
@@ -138,6 +141,7 @@ string TerminalSnapshotBody(const string sessionId, const long sequence, const l
    ArrayResize(identifiers, total);
    ArrayResize(volumes, total);
    string positions = "";
+   string eventPositions="";
    long serverOffset = ((long)TimeTradeServer() - (long)TimeGMT()) * 1000;
    for(int index = 0; index < total; index++)
    {
@@ -170,6 +174,8 @@ string TerminalSnapshotBody(const string sessionId, const long sequence, const l
       tickets[index] = ticket;
       identifiers[index] = identifier;
       volumes[index] = micros;
+      eventPositions+=IntegerToString(identifier)+"|"+Mt5Unsigned(ticket)+"|"+name+"|"+(type==POSITION_TYPE_BUY ? "buy" : "sell")+"|"+
+         IntegerToString(micros)+"|"+DoubleToString(stopLoss,(int)digits)+"|"+DoubleToString(takeProfit,(int)digits)+"\n";
       if(positions != "")
          positions += ",";
       positions += "{\"position_ref\":" + BridgeJsonString(IntegerToString(identifier))
@@ -206,17 +212,18 @@ string TerminalSnapshotBody(const string sessionId, const long sequence, const l
    if(!TerminalIdentityValid() || !(bool)TerminalInfoInteger(TERMINAL_CONNECTED))
       return "";
    string nettingProof=Mt5NettingSnapshot(observedAt);
+   BridgeEventsObserve(eventPositions);
    return "{\"session_id\":" + BridgeJsonString(sessionId)
       + ",\"sequence\":" + IntegerToString(sequence)
       + ",\"observed_at\":" + IntegerToString(observedAt)
       + ",\"account\":{\"platform\":\"mt5\",\"login\":" + BridgeJsonString(IntegerToString(CapturedLogin))
       + ",\"server\":" + BridgeJsonString(CapturedServer)
-      + ",\"demo\":true,\"hedged\":" + (AccountInfoInteger(ACCOUNT_MARGIN_MODE) == ACCOUNT_MARGIN_MODE_RETAIL_HEDGING ? "true" : "false")
+      + ",\"demo\":"+(CapturedTradeMode==ACCOUNT_TRADE_MODE_DEMO ? "true" : "false")+",\"live_opt_in\":"+(AllowLiveTrading ? "true" : "false")+",\"hedged\":" + (AccountInfoInteger(ACCOUNT_MARGIN_MODE) == ACCOUNT_MARGIN_MODE_RETAIL_HEDGING ? "true" : "false")
       + ",\"connected\":true,\"trade_allowed\":" + (Mt5TradingAllowed() ? "true" : "false")
       + ",\"currency\":" + BridgeJsonString(AccountInfoString(ACCOUNT_CURRENCY))
       + ",\"economics\":" + DuplikatRiskAccount()
       + "},\"symbols\":[" + symbols + "],\"positions\":[" + positions
-      + "],\"receipts\":" + BridgeReceiptJson() + ",\"netting_proof\":" + nettingProof + ",\"continuity_ok\":true}";
+      + "],\"receipts\":" + BridgeReceiptJson() + ",\"netting_proof\":" + nettingProof + ",\"event_journal\":"+BridgeEventsJson()+",\"continuity_ok\":true}";
 }
 
 bool Mt5Quote(const string symbol, MqlTick &tick)
@@ -505,6 +512,7 @@ int OnInit()
       return INIT_PARAMETERS_INCORRECT;
    }
    CapturedLogin = AccountInfoInteger(ACCOUNT_LOGIN);
+   CapturedTradeMode=AccountInfoInteger(ACCOUNT_TRADE_MODE);
    CapturedServer = AccountInfoString(ACCOUNT_SERVER);
    if(!TerminalIdentityValid() || CapturedServer == "")
    {
@@ -516,8 +524,10 @@ int OnInit()
       Print("Duplikat MT5: DuplikatSymbols must list 1 to 10 distinct available broker symbols (ASCII letters, digits, _, ., # or -; maximum 40 characters each).");
       return INIT_PARAMETERS_INCORRECT;
    }
-   if(!BridgeInitialize(DuplikatUrl, AgentToken, AllowLocalHttp, "mt5-" + IntegerToString(CapturedLogin) + "-" + CapturedServer))
+    string scope="mt5-"+IntegerToString(CapturedLogin)+"-"+CapturedServer+(CapturedTradeMode==ACCOUNT_TRADE_MODE_REAL ? "-live" : "");
+    if(!BridgeInitialize(DuplikatUrl, AgentToken, AllowLocalHttp,scope))
       return INIT_FAILED;
+    if(!BridgeEventsInitialize(scope)) { BridgeShutdown(); Print("Duplikat: event journal cannot be opened safely."); return INIT_FAILED; }
    if(UseLocalRelay && !BridgeEnableLocalRelay(LocalRelayUrl,false))
       return INIT_FAILED;
    if(UseLocalRelay ? !EventSetMillisecondTimer(50) : !EventSetTimer(2))
@@ -530,11 +540,14 @@ int OnInit()
 
 void OnTimer()
 {
+   Mt5CaptureHistoryEvents();
    BridgePoll();
 }
 
 void OnTradeTransaction(const MqlTradeTransaction &transaction,const MqlTradeRequest &request,const MqlTradeResult &result)
 {
+   if((transaction.type==TRADE_TRANSACTION_DEAL_ADD || transaction.type==TRADE_TRANSACTION_DEAL_UPDATE) &&
+      (!HistoryDealSelect(transaction.deal) || !Mt5CaptureDealEvent(transaction.deal))) BridgeEventsGap();
    BridgeMarkDirty();
 }
 
@@ -542,4 +555,57 @@ void OnDeinit(const int reason)
 {
    EventKillTimer();
    BridgeShutdown();
+}
+
+bool Mt5CaptureDealEvent(const ulong ticket)
+{
+   if(!TerminalIdentityValid() || ticket==0) return false;
+   long type=0,entry=0,position=0,time=0;
+   double volume=0,stopLoss=0,takeProfit=0;
+   string symbol="";
+   if(!HistoryDealGetInteger(ticket,DEAL_TYPE,type)) return false;
+   if(type!=DEAL_TYPE_BUY && type!=DEAL_TYPE_SELL) return true;
+   if(!HistoryDealGetInteger(ticket,DEAL_POSITION_ID,position) || !HistoryDealGetInteger(ticket,DEAL_ENTRY,entry) ||
+      !HistoryDealGetInteger(ticket,DEAL_TIME_MSC,time) || !HistoryDealGetDouble(ticket,DEAL_VOLUME,volume) ||
+      !HistoryDealGetString(ticket,DEAL_SYMBOL,symbol) || position<1 || time<1) return false;
+   HistoryDealGetDouble(ticket,DEAL_SL,stopLoss); HistoryDealGetDouble(ticket,DEAL_TP,takeProfit);
+   return BridgeEventsRecord("deal",IntegerToString(position),Mt5Unsigned(ticket),symbol,type==DEAL_TYPE_BUY ? "buy" : "sell",Mt5VolumeMicros(volume),
+      DoubleToString(stopLoss,10),DoubleToString(takeProfit,10),"mt5-deal:"+Mt5Unsigned(ticket)+":"+IntegerToString(entry)+":"+IntegerToString(time));
+}
+
+long mt5_event_history_from=0,mt5_event_history_to=0;
+int mt5_event_history_index=0,mt5_event_history_total=0;
+ulong mt5_event_history_last=0;
+
+void Mt5CaptureHistoryEvents()
+{
+   ulong micros=GetMicrosecondCount();
+   if(!TerminalIdentityValid() || (mt5_event_history_last>0 && micros-mt5_event_history_last<1000000)) return;
+   mt5_event_history_last=micros;
+   if(mt5_event_history_to==0)
+   {
+      mt5_event_history_from=bridge_events_broker_cursor>0 ? bridge_events_broker_cursor-5000 : ((long)TimeTradeServer()-5)*1000;
+      mt5_event_history_to=(long)TimeTradeServer()*1000;
+      mt5_event_history_index=0;
+   }
+   if(!HistorySelect((datetime)(mt5_event_history_from/1000),(datetime)(mt5_event_history_to/1000))) { BridgeEventsGap(); return; }
+   int total=HistoryDealsTotal();
+   if(total>2000)
+   {
+      BridgeEventsGap();
+      long middle=mt5_event_history_from+((mt5_event_history_to-mt5_event_history_from)/2000)*1000;
+      if(middle>mt5_event_history_from && middle<mt5_event_history_to) { mt5_event_history_to=middle; mt5_event_history_index=0; }
+      return;
+   }
+   if(mt5_event_history_index>0 && total!=mt5_event_history_total) mt5_event_history_index=0;
+   mt5_event_history_total=total;
+   int end=MathMin(total,mt5_event_history_index+32);
+   for(int index=mt5_event_history_index;index<end;index++)
+      if(!Mt5CaptureDealEvent(HistoryDealGetTicket(index))) { BridgeEventsGap(); return; }
+   mt5_event_history_index=end;
+   if(mt5_event_history_index>=total)
+   {
+      BridgeEventsCheckpoint(mt5_event_history_to);
+      mt5_event_history_to=0;
+   }
 }

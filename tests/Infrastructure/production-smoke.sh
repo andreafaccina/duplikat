@@ -12,6 +12,8 @@ export DUPLIKAT_SECRETS_DIR="$smoke_directory/secrets"
 export DUPLIKAT_RELEASE="$project"
 export APP_DOMAIN=duplikat
 export ACME_EMAIL=ci@example.test
+export DUPLIKAT_OPERATIONS_STATE_DIR="$smoke_directory/operations"
+export DUPLIKAT_ALERTMANAGER_CONFIG="$smoke_directory/alertmanager.yml"
 compose() { docker compose --project-name "$project" --env-file "$DUPLIKAT_ENV_FILE" "$@"; }
 cleanup() {
     status=$?
@@ -26,12 +28,17 @@ cleanup() {
 trap cleanup EXIT
 cp .env.production.example "$DUPLIKAT_ENV_FILE"
 sh infra/init-secrets.sh "$DUPLIKAT_SECRETS_DIR"
+mkdir -p "$DUPLIKAT_OPERATIONS_STATE_DIR"
+cp infra/monitoring/alertmanager.example.yml "$DUPLIKAT_ALERTMANAGER_CONFIG"
 compose --profile tools config --quiet
 compose build app web gateway proxy mysql
 compose --profile backup build backup
+compose --profile offsite build offsite
+compose --profile offsite run --rm --no-deps --entrypoint /bin/sh offsite -c 'test "$(id -u)" = 999 && test ! -e /run/secrets/app_key && test ! -e /run/secrets/db_backup_password'
 compose --profile backup run --rm --no-deps --entrypoint bash backup -c 'test -r /opt/duplikat-backup/fingerprint.sql && test -r /opt/duplikat-backup/verify-ledger.sql && command -v flock && command -v gpg && command -v mysqldump'
 compose --profile observability run --rm --no-deps --entrypoint /bin/promtool prometheus check config /etc/prometheus/prometheus.yml
 compose --profile observability run --rm --no-deps --entrypoint /bin/promtool prometheus check rules /etc/prometheus/alerts.yml
+compose --profile alerting run --rm --no-deps --entrypoint /bin/amtool alertmanager check-config /etc/alertmanager/alertmanager.yml
 compose up -d --wait mysql
 compose run --rm migrate
 compose run --rm -T migrate php <<'PHP'
@@ -57,7 +64,7 @@ https /up >/dev/null
 https / >/dev/null
 test "$(https /terminal-relay/healthz)" = ok
 test "$(https /healthz)" = ok
-for private in /internal/wake /terminal-relay/internal/wake /health/ready /metrics; do
+for private in /internal/wake /internal/peer-wake /terminal-relay/internal/wake /health/ready /metrics; do
     code="$(curl --silent --noproxy '*' --cacert "$smoke_directory/root.crt" --resolve duplikat:443:127.0.0.1 -o /dev/null -w '%{http_code}' "https://duplikat$private")"
     test "$code" = 404
 done

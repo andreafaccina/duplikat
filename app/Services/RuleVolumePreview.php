@@ -10,6 +10,7 @@ use App\Models\TerminalSnapshot;
 use App\Models\TradingAccount;
 use App\Trading\CTrader\CTraderSymbolMapping;
 use App\Trading\Terminal\TerminalSymbolMapping;
+use App\Trading\TradingEnvironment;
 use App\Trading\VolumeSizer;
 use Brick\Math\BigDecimal;
 use Brick\Math\BigInteger;
@@ -25,18 +26,21 @@ class RuleVolumePreview
     public function forUser(int $userId, array $data): array
     {
         $accounts = TradingAccount::where('user_id', $userId)->whereIn('id', [$data['master_account_id'], $data['follower_account_id']])
-            ->get(['id', 'mode', 'ctrader_connection_id', 'account_type', 'min_lot_micros', 'lot_step_micros', 'max_order_micros'])->keyBy('id');
+            ->get(['id', 'mode', 'platform', 'ctrader_connection_id', 'account_type', 'min_lot_micros', 'lot_step_micros', 'max_order_micros'])->keyBy('id');
         $master = $accounts->get($data['master_account_id']);
         $follower = $accounts->get($data['follower_account_id']);
         abort_if($master === null || $follower === null, 404);
         $rule = new CopyRule(['symbols' => [$data['symbol']], 'symbol_mappings' => $data['symbol_mappings'] ?? null]);
         $pair = $this->mapping->pair($rule, $data['symbol']);
         $now = CarbonImmutable::now('UTC');
+        $environments = app(TradingEnvironment::class);
+        $environment = $environments->forAccount($master);
+        $brokerPair = $environment !== null && $environments->accountAllowed($follower, $environment);
         $source = match (true) {
             $master->mode === 'paper' && $follower->mode === 'paper' => 'paper',
-            $master->mode === 'terminal_demo' && $follower->mode === 'terminal_demo' => 'terminals',
-            $master->mode === 'ctrader_demo' && $follower->mode === 'ctrader_demo' => 'ctrader',
-            in_array($master->mode, ['terminal_demo', 'ctrader_demo'], true) && in_array($follower->mode, ['terminal_demo', 'ctrader_demo'], true) => $follower->mode === 'ctrader_demo' ? 'ctrader' : 'terminals',
+            $brokerPair && str_starts_with($master->mode, 'terminal_') && str_starts_with($follower->mode, 'terminal_') => 'terminals',
+            $brokerPair && str_starts_with($master->mode, 'ctrader_') && str_starts_with($follower->mode, 'ctrader_') => 'ctrader',
+            $brokerPair => str_starts_with($follower->mode, 'ctrader_') ? 'ctrader' : 'terminals',
             default => null,
         };
         $result = ['generated_at' => $now->toIso8601String(), 'source' => $source, 'state' => 'unavailable', 'detail_code' => 'unsupported_pair',
@@ -122,7 +126,7 @@ class RuleVolumePreview
         if (! $master->ctrader_connection_id || $master->ctrader_connection_id !== $follower->ctrader_connection_id || ! in_array($master->account_type, ['HEDGED', 'NETTED'], true) || $follower->account_type !== 'HEDGED') {
             return $this->unavailable($result, 'unsupported_pair');
         }
-        if (! CTraderConnection::where('user_id', $userId)->whereKey($master->ctrader_connection_id)->where('status', '!=', 'revoked')->select('id')->exists()) {
+        if (! CTraderConnection::where('user_id', $userId)->whereKey($master->ctrader_connection_id)->where('environment', app(TradingEnvironment::class)->forAccount($master))->where('status', '!=', 'revoked')->select('id')->exists()) {
             return $this->unavailable($result, 'connection_unavailable');
         }
         $catalog = CTraderSymbol::whereIn('trading_account_id', [$master->id, $follower->id])->whereIn('name', array_values($pair))
@@ -168,7 +172,7 @@ class RuleVolumePreview
         $specs = [];
         $dates = [];
         foreach (['master' => $master, 'follower' => $follower] as $side => $account) {
-            if ($account->mode === 'terminal_demo') {
+            if (in_array($account->mode, ['terminal_demo', 'terminal_live'], true)) {
                 $link = TerminalLink::where('user_id', $userId)->where('trading_account_id', $account->id)->where('status', '!=', 'revoked')->first(['id']);
                 if ($link === null) {
                     return $this->unavailable($result, 'connection_unavailable');
@@ -190,7 +194,7 @@ class RuleVolumePreview
                 if (! in_array($account->account_type, $side === 'master' ? ['HEDGED', 'NETTED'] : ['HEDGED'], true) || ! $account->ctrader_connection_id) {
                     return $this->unavailable($result, 'unsupported_pair');
                 }
-                if (! CTraderConnection::where('user_id', $userId)->whereKey($account->ctrader_connection_id)->where('status', '!=', 'revoked')->exists()) {
+                if (! CTraderConnection::where('user_id', $userId)->whereKey($account->ctrader_connection_id)->where('environment', app(TradingEnvironment::class)->forAccount($account))->where('status', '!=', 'revoked')->exists()) {
                     return $this->unavailable($result, 'connection_unavailable');
                 }
                 $candidates = CTraderSymbol::where('trading_account_id', $account->id)->where('name', $pair[$side])
@@ -218,7 +222,7 @@ class RuleVolumePreview
         if (! $this->mapping->compatible($specs['master'], $specs['follower'], $data['symbol'], $pair['master'], $pair['follower'])) {
             return $this->unavailable($result, 'mapping_mismatch');
         }
-        if ($master->mode === 'ctrader_demo' || $follower->mode === 'ctrader_demo') {
+        if (str_starts_with($master->mode, 'ctrader_') || str_starts_with($follower->mode, 'ctrader_')) {
             $sourceLot = BigDecimal::of($specs['master']['contract_size'])->multipliedBy(100)->toBigInteger();
             if (! $sourceLot->isPositive() || $sourceLot->isGreaterThan(PHP_INT_MAX)) {
                 return $this->unavailable($result, 'master_volume_not_representable');
@@ -229,7 +233,7 @@ class RuleVolumePreview
             }
         }
         $target = $specs['follower'];
-        $ctrader = $follower->mode === 'ctrader_demo';
+        $ctrader = str_starts_with($follower->mode, 'ctrader_');
         $minimum = $this->positiveInteger($target[$ctrader ? 'min_volume' : 'min_lot_micros'] ?? null);
         $step = $this->positiveInteger($target[$ctrader ? 'step_volume' : 'lot_step_micros'] ?? null);
         $maximum = $this->positiveInteger($target[$ctrader ? 'max_volume' : 'max_lot_micros'] ?? null);

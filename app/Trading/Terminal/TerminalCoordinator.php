@@ -16,6 +16,7 @@ use App\Trading\MasterSources;
 use App\Trading\OpeningPolicy;
 use App\Trading\PositionLimit;
 use App\Trading\SymbolExposureLimit;
+use App\Trading\TradingEnvironment;
 use App\Trading\VolumeSizer;
 use Brick\Math\BigDecimal;
 use Brick\Math\BigInteger;
@@ -76,6 +77,9 @@ class TerminalCoordinator
         $paused = $owner->copy_paused || $owner->admin_copy_paused;
         foreach (CopyRule::where('user_id', $userId)->whereIn('follower_account_id', $links->keys())->orderBy('id')->get() as $rule) {
             $masterAccount = TradingAccount::where('user_id', $userId)->find($rule->master_account_id);
+            if (! $masterAccount || ! app(TradingEnvironment::class)->accountAllowed($masterAccount, app(TradingEnvironment::class)->forAccount($links[$rule->follower_account_id]->account))) {
+                continue;
+            }
             $master = $masterAccount ? $this->masterSources->terminal($masterAccount) : null;
             $follower = $links[$rule->follower_account_id];
             if ($master === null || ! $this->fresh($follower) || ! $follower->snapshot->account_state['trade_allowed']) {
@@ -329,7 +333,9 @@ class TerminalCoordinator
 
     private function fresh(?TerminalLink $link): bool
     {
-        return $link && $link->status === 'online' && $link->account->mode === 'terminal_demo' && $link->account->account_type !== 'NETTED' && $link->last_seen_at?->gt(now()->subSeconds(15))
+        return $link && $link->status === 'online' && app(TradingEnvironment::class)->accountAllowed($link->account)
+            && ($link->snapshot?->account_state['demo'] ?? true) === (app(TradingEnvironment::class)->forAccount($link->account) === 'demo')
+            && $link->account->account_type !== 'NETTED' && $link->last_seen_at?->gt(now()->subSeconds(15))
             && $link->snapshot && $link->snapshot->continuity_ok && $link->snapshot->observed_at->gt(now()->subSeconds(30)) && $link->snapshot->account_state['connected'];
     }
 

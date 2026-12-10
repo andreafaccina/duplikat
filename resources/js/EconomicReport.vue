@@ -1,6 +1,7 @@
 <script setup>
 import { computed, onMounted, onUnmounted, reactive, ref } from 'vue';
 import { api, download } from './api';
+import EconomicEquityReport from './EconomicEquityReport.vue';
 
 const props = defineProps({ ownerId: { type: Number, required: true }, sessionVersion: { type: Number, required: true }, contextCurrent: { type: Function, required: true }, accounts: { type: Array, default: () => [] }, rules: { type: Array, default: () => [] } });
 const emit = defineEmits(['session-expired']);
@@ -216,6 +217,7 @@ onMounted(() => { void applyFilters(); });
             <p v-if="totalDeals > summary.limits.csv_rows" class="help-text mt-3" role="status">Il CSV comprende al massimo {{ summary.limits.csv_rows }} deal. Restringi i filtri; il server non produce file parziali.</p>
             <ul v-if="summary.notes.length" class="help-text mt-3 ps-3" aria-label="Note del report economico"><li v-for="(item, index) in summary.notes" :key="index">{{ item }}</li></ul>
         </template>
+        <EconomicEquityReport :owner-id="ownerId" :session-version="sessionVersion" :context-current="contextCurrent" :accounts="accounts" :date-from="applied?.date_from || filters.date_from" :date-to="applied?.date_to || filters.date_to" @session-expired="emit('session-expired', $event)" />
     </div>
 </template>
 

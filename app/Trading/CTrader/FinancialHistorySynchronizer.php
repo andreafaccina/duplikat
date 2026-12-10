@@ -8,6 +8,7 @@ use App\Models\TradingAccount;
 use App\Models\User;
 use App\Services\CTraderOAuth;
 use App\Services\FinancialLedger;
+use App\Trading\TradingEnvironment;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
@@ -28,7 +29,7 @@ class FinancialHistorySynchronizer
      */
     public function sync(TradingAccount $account, int $fromMs, int $toMs, int $maxRequests = 20): array
     {
-        if ($account->platform !== 'ctrader' || $account->mode !== 'ctrader_demo' || ! $account->ctrader_connection_id
+        if ($account->platform !== 'ctrader' || ! app(TradingEnvironment::class)->accountAllowed($account) || ! $account->ctrader_connection_id
             || $this->mapper->identifier($account->broker_account_id) === null || preg_match('/^[A-Z]{3}$/D', $account->currency) !== 1
             || $fromMs < 0 || $toMs < $fromMs || $toMs > min(FinancialDealMapper::MAX_TIMESTAMP, now()->addMinutes(5)->getTimestampMs())
             || $toMs - $fromMs > 31 * 86400000 || $maxRequests < 1 || $maxRequests > 20) {
@@ -39,6 +40,9 @@ class FinancialHistorySynchronizer
         }
         $connection = CTraderConnection::where('user_id', $account->user_id)->find($account->ctrader_connection_id);
         if (! $connection) {
+            throw new RuntimeException('financial_history_connection_unavailable');
+        }
+        if (! app(TradingEnvironment::class)->accountAllowed($account, $connection->environment ?? 'demo')) {
             throw new RuntimeException('financial_history_connection_unavailable');
         }
         $connectionId = (int) $connection->id;
@@ -62,7 +66,7 @@ class FinancialHistorySynchronizer
                 DB::transaction(fn () => $this->lockedAccount($account, $connectionId, $owner, $tokenHash), 3);
             };
             $fence();
-            $client = $this->clients->make();
+            $client = ($connection->environment ?? 'demo') === 'demo' ? $this->clients->make() : $this->clients->makeEnvironment('live');
             $client->connect();
             $identity = ['ctidTraderAccountId' => (int) $account->broker_account_id];
             $fence();
@@ -123,7 +127,7 @@ class FinancialHistorySynchronizer
         $current = TradingAccount::where('user_id', $expected->user_id)->whereKey($expected->id)->lockForUpdate()->first();
         if (! $connection || $connection->status === 'revoked' || $connection->lease_owner !== $owner || ! $connection->lease_expires_at?->isFuture()
             || ! is_string($connection->access_token) || ! hash_equals($tokenHash, hash('sha256', $connection->access_token))
-            || ! $current || $current->platform !== 'ctrader' || $current->mode !== 'ctrader_demo'
+            || ! $current || $current->platform !== 'ctrader' || ! app(TradingEnvironment::class)->accountAllowed($current, $connection->environment ?? 'demo')
             || (int) $current->ctrader_connection_id !== $connectionId || (string) $current->broker_account_id !== (string) $expected->broker_account_id
             || $current->currency !== $expected->currency) {
             throw new RuntimeException('financial_history_ownership_changed');
@@ -162,6 +166,6 @@ class FinancialHistorySynchronizer
 
     private function iso(int $timestamp): string
     {
-        return CarbonImmutable::createFromTimestampMs($timestamp,'UTC')->format('Y-m-d\TH:i:s.v\Z');
+        return CarbonImmutable::createFromTimestampMs($timestamp, 'UTC')->format('Y-m-d\TH:i:s.v\Z');
     }
 }

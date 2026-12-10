@@ -21,7 +21,9 @@ Il cockpit riprende l'organizzazione funzionale di trade-copier.com: conti, mast
 - Migrazioni, Docker Compose Linux, CI SQLite/MySQL e test backend/browser.
 - Baseline VPS con TLS Caddy, segreti da file, ruoli MySQL separati, healthcheck/metriche private e supervisor cTrader multiutente.
 
-L'ambiente live di trading resta escluso. Il form manuale crea conti paper; cTrader si importa tramite OAuth, MT4/MT5 si collegano dalla pagina terminali. Il piano Free viene applicato ai motori; i pagamenti richiedono configurazione e collaudo dei merchant.
+Il live è predisposto ma spento per default: richiede gate server e consenso esplicito nell'EA, con coppie nello stesso ambiente. Il form manuale crea conti paper; cTrader si importa tramite OAuth, MT4/MT5 si collegano dalla pagina terminali. Il piano Free viene applicato ai motori; i pagamenti richiedono configurazione e collaudo dei merchant.
+
+La release aggiunge journal persistente delle osservazioni master, storico economico cTrader automatico, manutenzione per connessione, cambi piano e prorata Stripe, rimborsi amministrativi e ricevute. Comprende installer/servizio Windows con verifica degli aggiornamenti firmati, timer per backup cifrati con verifica S3, Alertmanager e fanout firmato tra gateway. Il dominio di riferimento è `duplikat.trade`. Configurazione e limiti operativi sono in [docs/operations.md](docs/operations.md); VPS, storage, SMTP, certificato di firma e collaudi esterni non sono stati attivati.
 
 ## Perimetro avanzato
 
@@ -394,22 +396,25 @@ app/
   Jobs/                  ProcessCopyExecution, retry e serializzazione effetti
   Models/                conti, regole, eventi, esecuzioni, posizioni, audit
   Services/              EventIngestor, replay e fanout atomico
-  Services/Billing/      diritti, quote, tre provider e riconciliazione
+  Services/Billing/      diritti, quote, tre provider, cambi, rimborsi e ricevute
   Trading/               adapter, MasterSources, PositionSlices e rischio economico
-  Trading/CTrader/       client WSS, market/pending e riconciliazione demo
-  Trading/Terminal/      coordinatori hedging/netting, proof e consegna
+  Trading/CTrader/       client WSS, market/pending, storico e manutenzione
+  Trading/Terminal/      coordinatori hedging/netting, journal master e consegna
 database/migrations/     schema e vincoli
 resources/
   js/App.vue             login, cockpit, conti, copia, registro e audit
+  js/*Report.vue         report economico e campioni equity
+  js/*Billing*.vue       cambi piano, ricevute e rimborsi amministrativi
   js/api.js              fetch, CSRF ed errori
   css/app.css            tema e responsive
   views/app.blade.php    shell HTML
   terminal/common/      protocollo, journal e IPC loopback degli EA
-  terminal/mt4, mt5/    sorgenti nativi demo
-  terminal/relay/       gateway SSE e agent locale Go, test integrazione
+  terminal/mt4, mt5/    sorgenti nativi con consenso live separato
+  terminal/relay/       gateway SSE, agent, operations e test integrazione Go
+  terminal/windows/     builder firmato, installer e aggiornamento Windows
 routes/web.php           endpoint JSON same-origin e sessione
 routes/terminal.php      ingress snapshot, sessione e claim account-scoped
-infra/                   Nginx e PHP produzione
+infra/                   container, TLS, metriche, backup/timer e allarmi
 scripts/e2e-server.mjs   server/worker con SQLite temporaneo isolato
 tests/Feature/           rischio, idempotenza, auth, isolamento, queue
 tests/Browser/           percorso utente completo e verifica CSRF

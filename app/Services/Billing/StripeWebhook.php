@@ -127,6 +127,7 @@ class StripeWebhook
                 return;
             }
             abort_unless(($remote['id'] ?? null) === $subscriptionId && $this->stripe->identifier($remote['customer'] ?? null, 'cus') === $user->stripe_customer_id, 422, 'Abbonamento del provider non corrispondente.');
+            app(PlanChanges::class)->synchronizeStripe($subscription, $remote);
             $items = $remote['items']['data'] ?? [];
             abort_unless(is_array($items) && count($items) === 1 && ($remote['items']['has_more'] ?? false) === false, 422, 'Il piano richiede una sola voce mensile.');
             $item = $items[0];
@@ -248,10 +249,11 @@ class StripeWebhook
             }
         }
         $paidAt = $invoice['status_transitions']['paid_at'] ?? null;
-        BillingInvoice::updateOrCreate(['stripe_invoice_id' => $id], [
+        $record = BillingInvoice::updateOrCreate(['stripe_invoice_id' => $id], [
             'provider' => 'stripe', 'provider_invoice_id' => $id, 'user_id' => $subscription->user_id, 'billing_subscription_id' => $subscription->id,
             'amount_paid' => $invoice['amount_paid'], 'currency' => $invoice['currency'], 'status' => $invoice['status'],
             'paid_at' => is_int($paidAt) ? CarbonImmutable::createFromTimestamp($paidAt) : null, 'hosted_invoice_url' => $url,
         ]);
+        app(PaymentReceipts::class)->record($record);
     }
 }

@@ -29,7 +29,7 @@ create_secret() {
 for name in app_key db_root_password db_runtime_password db_migration_password db_backup_password gateway_wake_token operations_token backup_passphrase restore_root_password; do
     create_secret "$name"
 done
-for name in ctrader_client_secret stripe_secret stripe_webhook_secret paypal_secret axerve_api_key mail_password; do
+for name in ctrader_client_secret stripe_secret stripe_webhook_secret paypal_secret axerve_api_key mail_password offsite_access_key offsite_secret_key alert_smtp_password; do
     if [ -L "$destination/$name" ] || { [ -e "$destination/$name" ] && [ ! -f "$destination/$name" ]; }; then
         printf '%s\n' 'Secret destinations must be regular files.' >&2
         exit 1

@@ -1,6 +1,33 @@
 # API v1
 
+## Manutenzione, ambienti e fatturazione
+
+Le route seguenti usano sessione, CSRF e ownership del tenant; le scritture richiedono email verificata. I rimborsi richiedono anche un amministratore e motivo esplicito.
+
+| Metodo | Percorso sotto `/api/v1` | Richiesta / risultato |
+| --- | --- | --- |
+| POST | `/ctrader/maintenance` | `environment=demo|live`; 202 richiesta di manutenzione coordinata |
+| POST | `/ctrader/financial-sync` | `account_id`, opzionali `from`/`to` UTC; massimo 24 ore concluse da almeno un minuto; 202 import richiesto |
+| POST | `/billing/plan-changes/quote` | `plan_id`; preventivo valido 15 minuti |
+| POST | `/billing/plan-changes` | `quote_id`, `plan_id`, UUID `idempotency_key`, `consent_amount_cents`, `consent_currency` |
+| POST | `/billing/plan-changes/{id}/refresh` | Rilegge le prove del provider senza creare un nuovo addebito |
+| DELETE | `/billing/plan-changes/{id}` | Annulla un cambio nei soli stati consentiti |
+| GET | `/billing/receipts/{id}` | Ricevuta HTML privata, consultabile e stampabile |
+| GET | `/admin/billing-invoices` | `user_id`; ultimi pagamenti/rimborsi del cliente, limiti 50/50 |
+| POST | `/admin/billing-invoices/{id}/refunds` | UUID `idempotency_key`, `amount_cents` intero, `reason` |
+| POST | `/admin/billing-refunds/{id}/refresh` | Verifica un rimborso; pending/unknown non equivalgono a successo |
+
+`GET /billing` comprende anche cambi piano e ricevute. Stripe applica il prorata verificato dal preventivo; PayPal/Axerve programmano il cambio alla scadenza con nuovo checkout e nuovo consenso. I diritti già pagati sono preservati fino alla scadenza. La ricevuta non è una fattura fiscale.
+
+`/ctrader/status`, `/ctrader/connect`, `/ctrader/sync` e `/ctrader/connection` accettano `environment`, default demo. Nuove autorizzazioni e sincronizzazioni live sono rifiutate quando il gate server è disabilitato; consultazione dello stato e revoca rimangono disponibili. Un conto di un altro utente non è selezionabile anche se il client ne conosce l'ID.
+
+L'exchange EA può includere `event_journal`: UUID `stream_id`, booleano `capture_complete` e fino a 32 osservazioni contigue con sequence/event_id/kind/position_ref e stato normalizzato. Solo in questo caso la risposta aggiunge `DUPLIKATSEQUENCE|streamUUID|ultimoProgressivo` dopo le due righe esistenti. L'ACK non autorizza ordini e non indica un fill broker. Il nuovo include è disponibile con `/terminals/download/events`.
+
 ## Report economico
+
+`GET /api/v1/economic-reports/equity` richiede `account_id`, con `date_from` e `date_to` UTC opzionali (mese corrente per default, massimo 366 giorni). Restituisce una serie per il solo conto del proprietario: ultimo snapshot di ciascun giorno UTC con timestamp effettivo, balance/equity/unrealized_pnl come stringhe a otto decimali. I giorni assenti non sono interpolati. `sampling`, `calculation_period`, `coverage` e `notes` descrivono il perimetro effettivo.
+
+`twr.state=calculated` richiede almeno due osservazioni valide, equity positiva, stessa fonte/valuta, copertura continua e nessun singolo movimento di capitale. `cashflow_check_period` estende il controllo ai giorni UTC interi dei campioni, con margine operativo di cinque secondi ai confini; la stessa finestra deve essere coperta dal ledger. Il margine non prova atomicità fra valutazione ed evento broker. Depositi e prelievi che si compensano non rendono il periodo privo di flussi. Se mancano queste prove, `percent=null` e `reason` indica il motivo, incluso `cashflow_boundary_unavailable`: il ledger non prova la valutazione immediatamente prima/dopo ogni flusso. Il drawdown riguarda i soli campioni osservati, senza stima intraday o conversione di valuta.
 
 Percorsi autenticati same-origin con sessione corrente, separati dal report dei comandi. Non esiste un endpoint web per inserire profitti.
 

@@ -8,8 +8,11 @@ use App\Models\CopyRule;
 use App\Models\TerminalCommand;
 use App\Models\TerminalLink;
 use App\Models\User;
+use App\Trading\Terminal\TerminalDelivery;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Testing\TestResponse;
+use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\TestCase;
 
 class TerminalBridgeTest extends TestCase
@@ -214,6 +217,37 @@ class TerminalBridgeTest extends TestCase
         $this->withToken($follower['token'])->postJson('/api/terminal/v1/claim', ['session_id' => 'session_terminal_'.$follower['link']['id']])->assertNoContent();
         $this->assertSame('cancelled', $queued->fresh()->status);
         $this->assertNull($queued->fresh()->submitted_at);
+    }
+
+    #[DataProvider('changedQueuedSources')]
+    public function test_claim_rechecks_current_source_even_without_a_coordinator_pass(string $state): void
+    {
+        [$master, $follower] = $this->scenario();
+        $this->snapshot($master, [$this->position()])->assertOk();
+        $queued = TerminalCommand::where('terminal_link_id', $follower['link']['id'])->where('status', 'queued')->sole();
+        $source = TerminalLink::findOrFail($master['link']['id'])->snapshot;
+        $current = $state === 'closed' ? [] : [$this->position(['volume_micros' => 50000])];
+        $source->update(['positions' => $current, 'source_positions' => $current]);
+
+        $line = DB::transaction(function () use ($follower): ?string {
+            $link = TerminalLink::findOrFail($follower['link']['id']);
+            User::whereKey($link->user_id)->lockForUpdate()->firstOrFail();
+            $link = TerminalLink::whereKey($link->id)->lockForUpdate()->firstOrFail();
+
+            return app(TerminalDelivery::class)->claim($link);
+        });
+        $this->assertNull($line);
+
+        $this->assertSame('cancelled', $queued->fresh()->status);
+        $this->assertSame('source_position_'.$state, $queued->fresh()->error_code);
+        $this->assertNull($queued->fresh()->submitted_at);
+        $this->assertSame('ignored', $queued->fresh()->copy->status);
+        $this->assertDatabaseCount('billing_usages', 0);
+    }
+
+    public static function changedQueuedSources(): array
+    {
+        return [['closed'], ['changed']];
     }
 
     public function test_lost_stream_delivery_expires_as_unknown_and_is_not_claimed_again(): void

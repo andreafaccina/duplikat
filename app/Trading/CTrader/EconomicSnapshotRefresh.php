@@ -5,6 +5,7 @@ namespace App\Trading\CTrader;
 use App\Models\TradingAccount;
 use App\Trading\EconomicSnapshot;
 use App\Trading\RiskSettings;
+use App\Trading\TradingEnvironment;
 use Brick\Math\BigDecimal;
 use Carbon\CarbonImmutable;
 use RuntimeException;
@@ -25,7 +26,7 @@ class EconomicSnapshotRefresh
     {
         $snapshot = null;
         $reason = 'risk_snapshot_unavailable';
-        if ($account->platform === 'ctrader' && $account->mode === 'ctrader_demo' && $account->broker_account_id
+        if ($account->platform === 'ctrader' && app(TradingEnvironment::class)->accountAllowed($account) && $account->broker_account_id
             && count($positions) <= 200) {
             try {
                 $identity = ['ctidTraderAccountId' => (int) $account->broker_account_id];

@@ -26,6 +26,13 @@
 	handle @privateWake {
 		reverse_proxy gateway:8090
 	}
+	@privatePeerWake {
+		path /internal/peer-wake
+		remote_ip {$DUPLIKAT_PEER_CIDRS:127.0.0.1/32}
+	}
+	handle @privatePeerWake {
+		reverse_proxy gateway:8090
+	}
 	@operations {
 		path /health/ready /metrics
 		remote_ip {$DUPLIKAT_FRONTEND_SUBNET}

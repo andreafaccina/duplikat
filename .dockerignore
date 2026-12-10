@@ -4,6 +4,8 @@
 secrets
 **/*.pem
 **/*.key
+**/*.pfx
+**/*.p12
 **/*.gpg
 **/*.sql
 **/*.sql.gz

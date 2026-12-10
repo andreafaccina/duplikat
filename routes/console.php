@@ -11,6 +11,8 @@ Artisan::command('inspire', function () {
 
 Schedule::command('runtime:heartbeat scheduler --ttl=180')->everyMinute();
 
+Schedule::command('ctrader:maintain')->everyMinute()->withoutOverlapping(30)->onOneServer()->runInBackground();
+
 Schedule::command('billing:renew-axerve --limit=100')->everyMinute()->withoutOverlapping(30)
     ->when(fn (): bool => app(AxerveClient::class)->configured());
 

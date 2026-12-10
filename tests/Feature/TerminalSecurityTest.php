@@ -20,12 +20,13 @@ class TerminalSecurityTest extends TestCase
 
     public function test_required_ea_helpers_are_authenticated_downloads_from_the_source_allowlist(): void
     {
-        foreach (['risk', 'netting'] as $name) {
+        foreach (['risk', 'netting', 'events'] as $name) {
             $this->getJson('/api/v1/terminals/download/'.$name)->assertUnauthorized();
         }
         $this->actingAs(User::factory()->create());
         $this->get('/api/v1/terminals/download/risk')->assertOk()->assertDownload('DuplikatRisk.mqh');
         $this->get('/api/v1/terminals/download/netting')->assertOk()->assertDownload('DuplikatNetting.mqh');
+        $this->get('/api/v1/terminals/download/events')->assertOk()->assertDownload('DuplikatEvents.mqh');
         $this->get('/api/v1/terminals/download/not-a-source')->assertNotFound();
     }
 
@@ -175,7 +176,7 @@ class TerminalSecurityTest extends TestCase
         [$link, $token] = $this->pair(User::factory()->create());
 
         $this->withToken($token)->postJson('/api/terminal/v1/exchange', $this->snapshot($link, ['account' => [$field => false]]))
-            ->assertUnprocessable()->assertJsonValidationErrors('account.'.$field);
+            ->assertUnprocessable()->assertJsonValidationErrors('account.live_opt_in');
 
         $this->assertDatabaseCount('terminal_snapshots', 0);
         $this->assertDatabaseHas('trading_accounts', ['id' => $link->trading_account_id, 'mode' => 'terminal_pending']);

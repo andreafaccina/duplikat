@@ -26,18 +26,23 @@ class MasterSources
     /** @return array{account: TradingAccount, positions: array, symbols: array, account_state: array, observed_at: CarbonImmutable}|null */
     public function terminal(TradingAccount $account): ?array
     {
-        if ($account->mode === 'terminal_demo') {
+        $environment = app(TradingEnvironment::class)->forAccount($account);
+        if ($environment === null) {
+            return null;
+        }
+        if (in_array($account->mode, ['terminal_demo', 'terminal_live'], true)) {
             $link = TerminalLink::where('user_id', $account->user_id)->where('trading_account_id', $account->id)->with('snapshot')->first();
             if (! $link || $link->status !== 'online' || ! $link->last_seen_at?->gt(now()->subSeconds(15))
                 || ! $link->snapshot?->continuity_ok || ! $link->snapshot->observed_at->gt(now()->subSeconds(15))
-                || ! ($link->snapshot->account_state['connected'] ?? false)) {
+                || ! ($link->snapshot->account_state['connected'] ?? false)
+                || ($link->snapshot->account_state['demo'] ?? true) !== ($environment === 'demo')) {
                 return null;
             }
 
             return ['account' => $account, 'positions' => $link->snapshot->source_positions ?? $link->snapshot->positions, 'symbols' => $link->snapshot->symbols,
                 'account_state' => $link->snapshot->account_state, 'observed_at' => $link->snapshot->observed_at];
         }
-        if ($account->mode !== 'ctrader_demo') {
+        if (! in_array($account->mode, ['ctrader_demo', 'ctrader_live'], true)) {
             return null;
         }
         $snapshot = $this->cTraderSnapshot($account);
@@ -75,8 +80,10 @@ class MasterSources
     /** @return array{positions: array, observed_at: CarbonImmutable}|null */
     public function cTraderSnapshot(TradingAccount $account): ?array
     {
-        $connection = CTraderConnection::where('user_id', $account->user_id)->find($account->ctrader_connection_id, ['id', 'status', 'lease_expires_at']);
-        if (! $connection || ! in_array($connection->status, ['connected', 'connecting'], true) || ! $connection->lease_expires_at?->isFuture()) {
+        $environment = app(TradingEnvironment::class)->forAccount($account);
+        $connection = CTraderConnection::where('user_id', $account->user_id)->find($account->ctrader_connection_id, ['id', 'status', 'lease_expires_at', 'environment']);
+        if ($environment === null || ! $connection || ($connection->environment ?? 'demo') !== $environment
+            || ! in_array($connection->status, ['connected', 'connecting'], true) || ! $connection->lease_expires_at?->isFuture()) {
             return null;
         }
         $row = DB::table('broker_position_snapshots')->where('trading_account_id', $account->id)->where('ctrader_connection_id', $connection->id)->first();
@@ -99,7 +106,7 @@ class MasterSources
 
     public function cTraderSymbol(TradingAccount $account, string $symbolId): ?CTraderSymbol
     {
-        if ($account->mode === 'ctrader_demo') {
+        if (app(TradingEnvironment::class)->accountAllowed($account) && in_array($account->mode, ['ctrader_demo', 'ctrader_live'], true)) {
             return CTraderSymbol::where('trading_account_id', $account->id)->where('broker_symbol_id', $symbolId)->first();
         }
         $snapshot = $this->terminal($account);

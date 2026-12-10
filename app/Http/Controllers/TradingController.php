@@ -5,6 +5,7 @@ namespace App\Http\Controllers;
 use App\Models\AuditEntry;
 use App\Models\CopyExecution;
 use App\Models\CopyRule;
+use App\Models\CTraderConnection;
 use App\Models\CTraderSymbol;
 use App\Models\PaperPosition;
 use App\Models\TerminalLink;
@@ -19,6 +20,7 @@ use App\Trading\MasterSources;
 use App\Trading\RiskSettings;
 use App\Trading\Terminal\NettingProof;
 use App\Trading\Terminal\TerminalSymbolMapping;
+use App\Trading\TradingEnvironment;
 use Illuminate\Http\Exceptions\HttpResponseException;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -35,7 +37,7 @@ class TradingController extends Controller
             'user' => $r->user(),
             'accounts' => TradingAccount::where('user_id', $uid)->orderBy('id')->limit(100)->get(),
             'rules' => CopyRule::where('user_id', $uid)->orderBy('id')->limit(100)->get(),
-            'features' => ['terminal_netting' => (bool) config('terminal.netting_enabled', false), 'ctrader_pending_orders' => (bool) config('ctrader.copy_pending_orders', false)],
+            'features' => ['terminal_netting' => (bool) config('terminal.netting_enabled', false), 'ctrader_pending_orders' => (bool) config('ctrader.copy_pending_orders', false), 'trading_live' => config('trading.live_enabled') === true],
             'positions' => PaperPosition::join('copy_rules as r', 'r.id', '=', 'paper_positions.copy_rule_id')
                 ->join('trade_events as e', function ($join) {
                     $join->on('e.master_account_id', '=', 'r.master_account_id')->on('e.position_ref', '=', 'paper_positions.position_ref')->where('e.kind', 'open');
@@ -148,8 +150,8 @@ class TradingController extends Controller
             foreach (['master_account_id', 'follower_account_id'] as $key) {
                 $accounts[] = TradingAccount::where('user_id', $r->user()->id)->findOrFail($data[$key]);
             }
-            if (($data['symbol_mappings'] ?? []) !== [] && (! in_array($accounts[0]->mode, ['terminal_demo', 'ctrader_demo'], true) || ! in_array($accounts[1]->mode, ['terminal_demo', 'ctrader_demo'], true))) {
-                $this->invalid('Il mapping richiede due conti demo dello stesso ambiente.');
+            if (($data['symbol_mappings'] ?? []) !== [] && (! app(TradingEnvironment::class)->accountAllowed($accounts[0]) || ! app(TradingEnvironment::class)->accountAllowed($accounts[1], app(TradingEnvironment::class)->forAccount($accounts[0])))) {
+                $this->invalid('Il mapping richiede due conti autorizzati dello stesso ambiente.');
             }
             $data['symbol_mappings'] = $this->normalizeMappings($data['symbol_mappings'] ?? []);
             $this->validateCopyEnvironment($accounts[0], $accounts[1], $data['symbols'], $data['symbol_mappings'] ?? []);
@@ -204,8 +206,8 @@ class TradingController extends Controller
             $master = TradingAccount::where('user_id', $r->user()->id)->findOrFail($rule->master_account_id);
             $follower = TradingAccount::where('user_id', $r->user()->id)->findOrFail($rule->follower_account_id);
             if (array_key_exists('symbol_mappings', $data)) {
-                if ($data['symbol_mappings'] !== [] && (! in_array($master->mode, ['terminal_demo', 'ctrader_demo'], true) || ! in_array($follower->mode, ['terminal_demo', 'ctrader_demo'], true))) {
-                    $this->invalid('Il mapping richiede due conti demo dello stesso ambiente.');
+                if ($data['symbol_mappings'] !== [] && (! app(TradingEnvironment::class)->accountAllowed($master) || ! app(TradingEnvironment::class)->accountAllowed($follower, app(TradingEnvironment::class)->forAccount($master)))) {
+                    $this->invalid('Il mapping richiede due conti autorizzati dello stesso ambiente.');
                 }
                 $data['symbol_mappings'] = $this->normalizeMappings($data['symbol_mappings']);
                 if ($data['symbol_mappings'] !== $this->normalizeMappings($rule->symbol_mappings ?? [])
@@ -216,7 +218,7 @@ class TradingController extends Controller
             if (($data['enabled'] ?? false) && ! $rule->enabled && ! $entitlements->canEnableRule($r->user()->id, $rule->id)) {
                 throw ValidationException::withMessages(['plan' => 'Il piano non consente altre coppie master/follower attive. Disattiva una regola o cambia piano.']);
             }
-            if (($data['enabled'] ?? null) !== false || isset($data['symbols']) || isset($data['multiplier_bps']) || array_key_exists('symbol_mappings', $data)) {
+            if (($data['enabled'] ?? null) !== false || array_diff(array_keys($data), ['enabled']) !== []) {
                 $this->validateCopyEnvironment($master, $follower, $data['symbols'] ?? $rule->symbols,
                     array_key_exists('symbol_mappings', $data) ? ($data['symbol_mappings'] ?? []) : ($rule->symbol_mappings ?? []));
             }
@@ -359,10 +361,26 @@ class TradingController extends Controller
 
     private function validateCopyEnvironment(TradingAccount $master, TradingAccount $follower, array $symbols, array $mappings = []): void
     {
+        $environments = app(TradingEnvironment::class);
+        if ($master->mode !== 'paper' || $follower->mode !== 'paper') {
+            $environment = $environments->forAccount($master);
+            if ($environment === null || ! $environments->accountAllowed($follower, $environment)) {
+                $this->invalid('Usa conti dello stesso ambiente autorizzato. Il trading live richiede l’attivazione sul server.');
+            }
+            foreach ([$master, $follower] as $account) {
+                if (str_starts_with($account->mode, 'terminal_') && ! in_array($account->platform, ['mt4', 'mt5'], true)) {
+                    $this->invalid('Piattaforma del terminale non compatibile.');
+                }
+                if (str_starts_with($account->mode, 'ctrader_') && ($account->platform !== 'ctrader'
+                    || ! CTraderConnection::whereKey($account->ctrader_connection_id)->where('user_id', $account->user_id)->where('environment', $environment)->where('status', '!=', 'revoked')->exists())) {
+                    $this->invalid('Collegamento cTrader non autorizzato per questo ambiente.');
+                }
+            }
+        }
         $nettingFollower = false;
         if ($follower->account_type === 'NETTED') {
-            if (! config('terminal.netting_enabled', false) || $follower->mode !== 'terminal_demo' || $follower->platform !== 'mt5') {
-                $this->invalid('Il follower netting richiede MT5 demo e l’attivazione del modulo sul server.');
+            if (! config('terminal.netting_enabled', false) || ! in_array($follower->mode, ['terminal_demo', 'terminal_live'], true) || $follower->platform !== 'mt5') {
+                $this->invalid('Il follower netting richiede MT5 e l’attivazione del modulo sul server.');
             }
             $link = TerminalLink::where('user_id', $follower->user_id)->where('trading_account_id', $follower->id)->with(['account', 'snapshot'])->first();
             if (! $link || app(NettingProof::class)->data($link) === null || ! ($link->snapshot->account_state['trade_allowed'] ?? false)) {
@@ -373,7 +391,7 @@ class TradingController extends Controller
         if ($master->mode === 'paper' && $follower->mode === 'paper') {
             return;
         }
-        if ($master->mode !== $follower->mode && in_array($master->mode, ['terminal_demo', 'ctrader_demo'], true) && in_array($follower->mode, ['terminal_demo', 'ctrader_demo'], true)) {
+        if ($master->mode !== $follower->mode && $environments->accountAllowed($master) && $environments->accountAllowed($follower, $environments->forAccount($master))) {
             $sources = app(MasterSources::class);
             $source = $sources->terminal($master);
             $target = $sources->terminal($follower);
@@ -393,7 +411,7 @@ class TradingController extends Controller
 
             return;
         }
-        if ($master->mode === 'terminal_demo' && $follower->mode === 'terminal_demo') {
+        if (in_array($master->mode, ['terminal_demo', 'terminal_live'], true) && $master->mode === $follower->mode) {
             $links = [];
             foreach ([$master, $follower] as $account) {
                 $link = TerminalLink::where('user_id', $account->user_id)->where('trading_account_id', $account->id)->with('snapshot')->first();
@@ -415,7 +433,7 @@ class TradingController extends Controller
 
             return;
         }
-        if ($master->mode !== 'ctrader_demo' || $follower->mode !== 'ctrader_demo' || ! $master->ctrader_connection_id || $master->ctrader_connection_id !== $follower->ctrader_connection_id) {
+        if (! in_array($master->mode, ['ctrader_demo', 'ctrader_live'], true) || $master->mode !== $follower->mode || ! $master->ctrader_connection_id || $master->ctrader_connection_id !== $follower->ctrader_connection_id) {
             $this->invalid('Collegare conti dello stesso ambiente: paper oppure cTrader demo con la stessa autorizzazione.');
         }
         foreach ([$master, $follower] as $account) {

@@ -5,6 +5,7 @@ namespace App\Services;
 use App\Models\TradingAccount;
 use App\Models\User;
 use App\Trading\EconomicSnapshot;
+use App\Trading\TradingEnvironment;
 use Brick\Math\BigDecimal;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\DB;
@@ -243,7 +244,8 @@ class FinancialLedger
     private function account(TradingAccount $account, string $source): void
     {
         if (! in_array($source, self::SOURCES, true) || $account->platform !== $source
-            || $account->mode !== ($source === 'ctrader' ? 'ctrader_demo' : 'terminal_demo')) {
+            || ! app(TradingEnvironment::class)->accountAllowed($account)
+            || ! in_array($account->mode, $source === 'ctrader' ? ['ctrader_demo', 'ctrader_live'] : ['terminal_demo', 'terminal_live'], true)) {
             throw new InvalidArgumentException('Financial history requires a verified broker account.');
         }
     }

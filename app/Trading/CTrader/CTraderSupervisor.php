@@ -3,6 +3,7 @@
 namespace App\Trading\CTrader;
 
 use App\Models\CTraderConnection;
+use App\Trading\TradingEnvironment;
 use Illuminate\Contracts\Process\InvokedProcess;
 use Illuminate\Database\Eloquent\Builder;
 use RuntimeException;
@@ -140,7 +141,9 @@ class CTraderSupervisor
 
     private function authorized(): Builder
     {
-        return CTraderConnection::query()->where('status', '!=', 'revoked')->whereNotNull('access_token');
+        return CTraderConnection::query()->where('status', '!=', 'revoked')->whereNotNull('access_token')
+            ->where(fn (Builder $query) => $query->whereNull('maintenance_state')->orWhereNotIn('maintenance_state', ['requested', 'running']))
+            ->whereIn('environment', app(TradingEnvironment::class)->enabled('live') ? ['demo', 'live'] : ['demo']);
     }
 
     private function collectExited(float $time, ?SupervisorOptions $options): void
@@ -168,7 +171,7 @@ class CTraderSupervisor
         $failures = min(16, ($this->backoffs[$id]['failures'] ?? 0) + 1);
         $base = min($options->restartMaxBackoffSeconds, $options->restartBackoffSeconds * (2 ** ($failures - 1)));
         $jitter = ((int) sprintf('%u', crc32($id.':'.$failures)) % 1000) / 1000 * min(1, $base / 4);
-        $this->backoffs[$id] = ['failures' => $failures, 'retry_at' => $time + min($options->restartMaxBackoffSeconds,$base + $jitter), 'last_exit' => $time];
+        $this->backoffs[$id] = ['failures' => $failures, 'retry_at' => $time + min($options->restartMaxBackoffSeconds, $base + $jitter), 'last_exit' => $time];
         $this->restarts++;
     }
 }
