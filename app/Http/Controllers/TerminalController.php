@@ -125,6 +125,9 @@ class TerminalController extends Controller
             'common' => resource_path('terminal/common/DuplikatBridge.mqh'),
             'risk' => resource_path('terminal/common/DuplikatRisk.mqh'),
             'netting' => resource_path('terminal/common/DuplikatNetting.mqh'),
+            'history-mt4' => resource_path('terminal/mt4/DuplikatHistoryMT4.mq4'),
+            'history-mt5' => resource_path('terminal/mt5/DuplikatHistoryMT5.mq5'),
+            'financial-common' => resource_path('terminal/common/DuplikatFinancial.mqh'),
             default => abort(404),
         };
         abort_unless(is_file($file), 404);

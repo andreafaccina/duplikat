@@ -22,6 +22,7 @@ class SystemChecks
         'ctrader_connections', 'ctrader_symbols', 'ctrader_copies', 'ctrader_commands',
         'broker_position_snapshots', 'master_position_states', 'ctrader_pending_orders',
         'terminal_netting_ledgers', 'terminal_netting_allocations', 'terminal_netting_commands', 'runtime_heartbeats',
+        'financial_deals', 'financial_deal_revisions', 'financial_sync_windows', 'financial_equity_snapshots',
         'billing_plans', 'billing_subscriptions', 'billing_checkouts', 'billing_invoices', 'billing_webhook_events',
         'billing_usage_periods', 'billing_usages', 'billing_provider_settings', 'billing_mandates', 'billing_renewals', 'operational_alerts', 'report_exports',
     ];

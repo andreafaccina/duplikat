@@ -1,5 +1,14 @@
 # Schema database
 
+Il reporting economico usa quattro tabelle separate dal percorso degli ordini:
+
+- `financial_deals`: proprietario, conto, fonte, external_id broker, istante epoch-ms, identità posizione/ordine, strumento, lato/volume/prezzo, valuta, lordo/commissioni/swap/spese/cashflow, basis, completezza costi, hash e conflitto. Unique(conto,source,external_id) impedisce doppie contabilizzazioni; gli indici proprietario/data/ID, conto/data/ID e proprietario/valuta/data/ID supportano report e keyset. Il riferimento facoltativo alla regola deriva solo dall'identità follower persistita dal copier, mai da un ID inviato dal terminale.
+- `financial_deal_revisions`: conserva la versione precedente e il suo hash prima di applicare una revisione broker strettamente crescente con identità invariata. Replay più vecchi non sovrascrivono il corrente; modifiche non ordinate o non versionate generano conflitto ed escludono il valore dal netto calcolabile.
+- `financial_sync_windows`: proiezione degli intervalli di copertura correnti con completezza, motivo e versione progressiva per conto/fonte. Le osservazioni nuove sostituiscono soltanto la propria porzione temporale; gli intervalli contigui compatibili vengono compattati. Questa proiezione evita crescita illimitata durante gli overlap ripetuti e non è il ledger immutabile dei deal.
+- `financial_equity_snapshots`: osservazioni economiche del broker raccolte durante la sincronizzazione finanziaria, con saldo/equity/flottante e timestamp originale. Nessuna ricostruzione retroattiva dell'equity da P&L o movimenti di capitale. Unique(conto,observed_at_ms).
+
+Importi e volumi sono stringhe decimali canoniche, con 8 cifre frazionarie (prezzi 10), per evitare conversioni in FLOAT anche su SQLite; i calcoli usano Brick Math. Nessun SUM su VARCHAR o calcolo monetario JavaScript. Le fonti monetarie accettano massimo 18 cifre intere; le somme restano a precisione arbitraria. Le FK restrict e il guard di rollback preservano storia economica e riferimenti dopo il primo utilizzo. Il registro applicativo rimane modificabile da chi amministra il database: non costituisce un archivio WORM o una certificazione del broker.
+
 `runtime_heartbeats` conserva soltanto componente/istanza, stato, last_seen_at, expires_at e contatori limitati. Unique(component,instance) rende l'impulso un upsert; indice(expires_at,id) supporta la pulizia in lotti. Nessun identificatore tenant, payload, token o errore è ammesso nei dettagli. Non è un ledger di trading né un'autorizzazione: stopped/error scadono subito, TTL scaduto rende il processo unhealthy.
 
 `jobs_ready_lookup_index` su (queue,reserved_at,available_at,id) supporta lookup e metriche della coda senza leggere payload. Il tool isolato di carico crea anche `load_test_runs` soltanto nel proprio database temporaneo `duplikat_load_*`: questa tabella non è una migrazione né una dipendenza di produzione.

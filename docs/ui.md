@@ -46,6 +46,7 @@ Duplikat riprende il modello mentale account → master/follower → impostazion
 | Registro | Esiti pending/simulated/rejected/failed, motivi e paginazione cursor |
 | Clienti | Solo amministratori: ricerca, dettaglio, piano/quota e pausa amministrativa con conferma, motivo e versione |
 | Report attività | Fonte paper/MT4-MT5/cTrader, periodo UTC e stato, caricamento progressivo ed export CSV dei filtri applicati |
+| Report economico | Periodo/conto/regola/strumento/valuta, lordo/netto/costi/cashflow separati, risultati per conto, curva realizzata e drawdown EOD, movimenti paginati e CSV |
 | Monitoraggio | Stato dei propri collegamenti, anomalie e p50/p95/massimo; centro notifiche con lettura, rientro, cursore e preferenze email |
 | Audit | Configurazioni ed eventi accettati, paginazione cursor |
 | cTrader demo | Stato configurazione server, OAuth, import demo e metadata simboli, heartbeat, copie con simbolo master/follower assegnato, comandi e rivalutazione dei soli close/amend rifiutati |

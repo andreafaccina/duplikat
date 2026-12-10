@@ -23,7 +23,7 @@ Questa lista descrive lo stato e le evoluzioni previste. Sono implementati il mo
 | Implementato sui dati locali | Guida iniziale | Percorsi paper/MT4-MT5/cTrader, sicurezza, conti/regole, collegamenti e prima conferma; nessuna operazione automatica o certificazione broker |
 | Implementato per conti e regole | Modifiche concorrenti delle impostazioni | Versione della configurazione, conflitto sulle letture obsolete e ricarica esplicita della bozza; i client API legacy devono inviare expected_version per attivare la protezione |
 | Implementato per impostazioni portabili | Modelli personali | Fino a 20 modelli per utente, con dimensionamento/simboli/filtri; applicazione esplicita alla bozza, conti e mapping esclusi, nessuna attivazione automatica |
-| Report ed export asincrono implementati, da estendere | Reporting e configurazioni avanzate | Fonti paper/terminals/ctrader/netting separate, azioni pending cTrader, filtri e CSV immediato/privato in background; restano risultati economici dai fill broker, gruppi e collaudo carico/storage condiviso |
+| Reporting economico implementato, da collaudare su storico broker demo | Reporting e configurazioni avanzate | Ledger fill/costi/cashflow, revisioni/conflitti, netto per conto/valuta, statistiche lorde per fill di chiusura, curva realizzata e drawdown EOD, filtri/CSV; reporter storici separati e import cTrader manuale con lease. Restano confronto broker reale, rendimenti/equity storica completi, gruppi e collaudo carico/storage condiviso |
 | Implementato sui dati locali | Storico contestuale e riepilogo coppia | Accesso ai report da conti/regole con mese UTC e filtri coerenti; limiti e pause visibili nel pannello regola |
 
 ## Piani e pagamenti: requisiti richiesti

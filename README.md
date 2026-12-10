@@ -116,6 +116,10 @@ Applicare la nuova migrazione `opening_policy` e aggiornare web e worker insieme
 
 ## Report delle attività
 
+La sezione **Report economico** aggiunge un registro distinto dai comandi di copia: fill broker, profitto lordo, commissioni, swap, altre spese e flussi di capitale. Mostra risultati per conto/valuta, win rate e profit factor sui fill di chiusura lordi, curva del risultato realizzato giornaliero e drawdown a fine giornata, più movimenti paginati e CSV autenticato. I depositi non aumentano il profitto e valute diverse non vengono sommate. La curva non è equity broker o rendimento percentuale.
+
+Lo storico arriva da `ctrader:financial-sync` e dai nuovi reporter EA MT4/MT5 in chart separati, senza aggiungere richieste storiche al percorso degli ordini. Dati mancanti, conflitti, rettifiche e copertura parziale rimangono visibili; il paper non inventa un P&L in assenza di prezzi/fill. Setup e limiti in [operazioni](docs/operations.md#reporting-economico).
+
 È possibile filtrare anche per conto (presente come master oppure follower), regola e simbolo master esatto, inclusi alias come EURUSD.m. I filtri si combinano fra loro e valgono per elenco, pagine successive, CSV immediato ed export in background. I simboli si riferiscono alla copia storica, senza reinterpretarli dal mapping corrente; conto e regola devono appartenere al proprio utente.
 
 La pagina **Report attività** consulta una fonte per volta: paper, comandi MT4/MT5 hedging, comandi netting MT5 oppure comandi cTrader. Il ledger netting ha cursore e stati propri; cTrader include anche `pending_amend` e `pending_cancel`. I filtri comprendono periodo UTC, fino a 31 giorni inclusivi, e stato. Il periodo iniziale va dall'inizio del mese UTC a oggi. I risultati sono ordinati dal più recente, con cursore da 50 righe; il CSV usa tutti i risultati dei filtri applicati, fino a 10.000 righe. Un report più ampio viene rifiutato prima del download: restringere il periodo o lo stato. Sono consentiti cinque tentativi di esportazione al minuto per utente.

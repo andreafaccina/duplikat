@@ -8,6 +8,7 @@ use App\Http\Controllers\BillingController;
 use App\Http\Controllers\BillingPlanController;
 use App\Http\Controllers\BillingProviderController;
 use App\Http\Controllers\CTraderController;
+use App\Http\Controllers\EconomicReportController;
 use App\Http\Controllers\EmailVerificationController;
 use App\Http\Controllers\ExecutionReportController;
 use App\Http\Controllers\MonitoringController;
@@ -63,7 +64,7 @@ Route::prefix('api/v1')->group(function () {
         Route::post('/terminals/{id}/rotate', [TerminalController::class, 'rotate'])->whereNumber('id')->middleware('verified.setup');
         Route::delete('/terminals/{id}', [TerminalController::class, 'destroy'])->whereNumber('id');
         Route::post('/terminal-commands/{id}/retry', [TerminalController::class, 'retry'])->whereNumber('id');
-        Route::get('/terminals/download/{platform}', [TerminalController::class, 'download'])->whereIn('platform', ['mt4', 'mt5', 'common', 'risk', 'netting']);
+        Route::get('/terminals/download/{platform}', [TerminalController::class, 'download'])->whereIn('platform', ['mt4', 'mt5', 'common', 'risk', 'netting', 'history-mt4', 'history-mt5', 'financial-common']);
         Route::get('/ctrader/status', [CTraderController::class, 'status'])->name('ctrader.status');
         Route::get('/ctrader/connect', [CTraderController::class, 'redirect'])->middleware('verified.setup')->name('ctrader.connect');
         Route::get('/ctrader/callback', [CTraderController::class, 'callback'])->name('ctrader.callback');
@@ -96,6 +97,9 @@ Route::prefix('api/v1')->group(function () {
         Route::post('/paper-executions/{id}/retry', [PaperExecutionRecoveryController::class, 'retry'])->whereNumber('id')
             ->middleware('throttle:paper-recovery');
         Route::get('/execution-reports', [ExecutionReportController::class, 'index'])->name('execution-reports.index');
+        Route::get('/economic-reports/summary', [EconomicReportController::class, 'summary'])->middleware('throttle:economic-report')->name('economic-reports.summary');
+        Route::get('/economic-reports/deals', [EconomicReportController::class, 'deals'])->middleware('throttle:economic-report')->name('economic-reports.deals');
+        Route::get('/economic-reports/export', [EconomicReportController::class, 'export'])->middleware('throttle:execution-report-export')->name('economic-reports.export');
         Route::get('/execution-reports/export', [ExecutionReportController::class, 'export'])->middleware('throttle:execution-report-export')->name('execution-reports.export');
         Route::get('/report-exports', [ReportExportController::class, 'index'])->name('report-exports.index');
         Route::post('/report-exports', [ReportExportController::class, 'store'])->middleware('throttle:report-export-create')->name('report-exports.store');

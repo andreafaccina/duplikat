@@ -1,5 +1,23 @@
 # API v1
 
+## Report economico
+
+Percorsi autenticati same-origin con sessione corrente, separati dal report dei comandi. Non esiste un endpoint web per inserire profitti.
+
+| Metodo | Endpoint | Risultato |
+|---|---|---|
+| GET | `/api/v1/economic-reports/summary` | Totali per valuta e conto, statistiche sui fill di chiusura lordi, curva realizzata giornaliera/drawdown EOD, copertura e snapshot conto |
+| GET | `/api/v1/economic-reports/deals` | Movimenti economici con pagina da 50, cursor keyset, base contabile, completezza e conflitto |
+| GET | `/api/v1/economic-reports/export` | CSV dei filtri applicati, fino a 10.000 righe; oltre il limite 422 senza CSV parziale |
+
+Filtri: `date_from`, `date_to` UTC inclusivi, massimo 366 giorni fino al giorno UTC corrente; default mese corrente. `source=all|mt4|mt5|ctrader`, `scope=all|copied`, `account_id`, `rule_id`, `symbol` effettivo del conto e `currency` sono opzionali. Riferimenti di un altro proprietario restituiscono 404. Cursor ammesso solo su deals, sempre sotto gli stessi vincoli tenant e filtri. Summary rifiuta oltre 20.000 movimenti o 500 conti: ridurre il periodo o selezionare un conto. Letture sul primario, snapshot coerente all'interno di summary; risposte/pagine distinte hanno `generated_at` indipendenti e non costituiscono un rendiconto immutabile.
+
+Gli importi sono stringhe decimali con costi negativi e rimborsi positivi. Per riga `net_profit=lordo+commissioni+swap+fee`, senza cashflow. Nei totali il lordo comprende solo trading; `adjustments` separa rettifiche/interessi e altre voci economiche, quindi il netto aggregato comprende anche adjustments. Costi incompleti o conflitti rendono il netto null. `observed_net_profit` è una somma parziale esplicita, non un sostituto del netto completo. Lordo non verificabile viene escluso dal connettore, senza una chiusura fittizia a zero. Win rate è percentuale a 2 decimali su fill di chiusura lordi; profit factor è guadagni lordi/perdite lorde assolute, null se non vi sono perdite. La curva parte da zero e il drawdown campiona il risultato a fine giornata: non è equity del conto, ROI o drawdown intraday. Nessuna conversione FX.
+
+L'attribuzione `copied` richiede un solo binding follower persistito per posizione/strumento; dati manuali, master o netting condiviso non vengono assegnati arbitrariamente a una regola. Anche i riferimenti già salvati sono ricontrollati contro i proprietari dei record correlati. DTO e CSV non espongono payload, hash, credenziali o errori interni; CSV neutralizza formule e controlli iniziali. Tutte le risposte hanno no-store.
+
+Gli EA storici usano invece `POST /api/terminal/v1/financial/plan` e `/financial/page`, con token account-scoped, identità demo, timestamp e valuta verificati. Il server assegna finestre, indici e page_id; massimo 200 righe per pagina, digest MT5 e replay controllati. Richieste browser con Origin sono rifiutate. I fusi orari storici provengono soltanto dalla configurazione server; ambiguità DST, cambi dello storico e precisione non rappresentabile impediscono la copertura completa.
+
 I percorsi infrastrutturali `GET /health/ready` e `GET /metrics` sono separati da `/api/v1`, stateless e protetti da bearer privato `OPERATIONS_TOKEN_FILE`. Nel proxy di produzione sono accessibili soltanto dalla rete interna. Readiness restituisce 200/503 con stato e nomi dei controlli; metriche in formato Prometheus con label limitate, 503 se non è possibile una raccolta affidabile. Configurazione assente: 404; token errato: 401. Una sessione utente o amministratore non conferisce accesso. Vedere [operazioni](operations.md) per controlli, limiti e allarmi.
 
 Base URL `/api/v1`. JSON same-origin con cookie di sessione Laravel. Non è un'API pubblica per EA/agent: per quelli serve autenticazione service-to-service dedicata. Prima visita `GET /`, leggi il meta `csrf-token` e invialo nell'header `X-CSRF-TOKEN` con `Accept: application/json`. Login/registrazione rigenerano la sessione e restituiscono il nuovo `csrf_token`; aggiornare l'header. Nessun token broker richiesto o restituito.

@@ -27,6 +27,8 @@ class AppServiceProvider extends ServiceProvider
         RateLimiter::for('registration', fn (Request $r) => Limit::perHour(10)->by($r->ip()));
         RateLimiter::for('ctrader-sync', fn (Request $r) => Limit::perMinute(2)->by((string) $r->user()->id));
         RateLimiter::for('terminal-ingress', fn (Request $r) => Limit::perMinute(600)->by(hash('sha256', (string) $r->bearerToken())));
+        RateLimiter::for('terminal-financial', fn (Request $r) => Limit::perMinute(30)->by(hash('sha256', (string) $r->bearerToken())));
+        RateLimiter::for('economic-report', fn (Request $r) => Limit::perMinute(30)->by((string) $r->user()->id));
         RateLimiter::for('terminal-control', fn (Request $r) => Limit::perMinute(600)->by(hash('sha256', (string) $r->bearerToken())));
         RateLimiter::for('trading-api', fn (Request $r) => Limit::perMinute(180)->by((string) $r->user()->id));
         RateLimiter::for('billing-checkout', fn (Request $r) => Limit::perMinute(10)->by((string) $r->user()->id));
